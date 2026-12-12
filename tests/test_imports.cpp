@@ -452,7 +452,7 @@ TEST(import_reconcile_groups) {
         {{"operation_uuid", "op2"}, {"kind", "expense"}, {"wallet_uuid", kWallet}, {"amount", "200"},
          {"date", "2026-09-12 09:00:00"}},
         {{"operation_uuid", "op3"}, {"kind", "expense"}, {"wallet_uuid", kWallet}, {"amount", "300.00"},
-         {"date", "2026-09-14 09:00:00"}},
+         {"date", "2026-09-14 09:00:00"}, {"category_name", "Продукты"}},
         {{"operation_uuid", "op4"}, {"kind", "expense"}, {"wallet_uuid", kWallet}, {"amount", "300.00"},
          {"date", "2026-09-15 09:00:00"}},
         {{"operation_uuid", "op5"}, {"kind", "expense"}, {"wallet_uuid", "other"}, {"amount", "200.00"},
@@ -464,6 +464,16 @@ TEST(import_reconcile_groups) {
     CHECK_EQ(group(v, "possible_duplicate"), 1); // два кандидата 300
     CHECK_EQ(group(v, "income_transfer"), 1);
     CHECK_EQ(group(v, "ready"), 1);              // второй кофе — к записи
+
+    // Кандидаты несут категорию внесённой операции; нет категории — нет поля.
+    for (const auto& r : v["rows"]) {
+        if (r["match"] != "possible_duplicate") continue;
+        CHECK_EQ(r["match_candidates"].size(), 2u);
+        for (const auto& c : r["match_candidates"]) {
+            if (c["uuid"] == "op3") CHECK_EQ(c["category_name"], "Продукты");
+            else CHECK(!c.contains("category_name"));
+        }
+    }
 
     // Кэш минуту: повторный GET без похода в wallet-report.
     int calls = w.reports.ops_calls;

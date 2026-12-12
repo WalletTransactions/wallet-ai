@@ -1014,7 +1014,10 @@ components:
         suggestion: {type: [string, "null"], description: Вариант модели ниже порога уверенности}
         check: {type: [string, "null"], enum: [amount_not_in_text, date_not_in_text, currency_mismatch, null]}
         match: {type: [string, "null"], enum: [exists, possible_duplicate, imported, null]}
-        match_candidates: {type: [array, "null"], items: {type: object}}
+        match_candidates:
+          type: [array, "null"]
+          description: "Внесённые операции, на которые похожа строка: uuid, date и category_name (категория той операции; поля нет, если категории нет)."
+          items: {type: object}
         decision: {type: [string, "null"], enum: [include, skip, duplicate, null]}
         edited: {type: boolean}
         committed: {type: boolean}
