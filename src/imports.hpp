@@ -75,6 +75,7 @@ struct WalletOp {
     std::string uuid;
     std::string date; // ГГГГ-ММ-ДД
     long long cents = 0;
+    std::string category_name; // имя категории внесённой операции; пусто — нет
 };
 
 // Сверка с внесёнными (D7): imported по отпечаткам, затем exists /

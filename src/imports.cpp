@@ -105,6 +105,14 @@ void assign_fingerprints(std::vector<stmt::RowRec>& rows, const std::string& wal
     }
 }
 
+// Кандидат в match_candidates: uuid и дата; категория — только если она есть
+// (у kind=expense в отчёте она обычно заполнена).
+static json candidate_json(const WalletOp& op) {
+    json c = {{"uuid", op.uuid}, {"date", op.date}};
+    if (!op.category_name.empty()) c["category_name"] = op.category_name;
+    return c;
+}
+
 void reconcile(std::vector<stmt::RowRec>& rows, const std::vector<WalletOp>& ops,
                const std::set<std::string>& imported_fps) {
     std::set<std::string> own; // операции, записанные из этого импорта
@@ -140,12 +148,12 @@ void reconcile(std::vector<stmt::RowRec>& rows, const std::vector<WalletOp>& ops
         }
         if (cand.size() == 1) {
             r->match = "exists";
-            r->match_candidates = json::array({{{"uuid", ops[cand[0]].uuid}, {"date", ops[cand[0]].date}}});
+            r->match_candidates = json::array({candidate_json(ops[cand[0]])});
             used[cand[0]] = true;
         } else if (cand.size() > 1) {
             r->match = "possible_duplicate";
             r->match_candidates = json::array();
-            for (auto i : cand) r->match_candidates.push_back({{"uuid", ops[i].uuid}, {"date", ops[i].date}});
+            for (auto i : cand) r->match_candidates.push_back(candidate_json(ops[i]));
         }
     }
 }
@@ -417,7 +425,7 @@ bool Service::fetch_ops(const User& u, const stmt::ImportRec& imp, const std::ve
             if (op.value("kind", "") != "expense" || op.value("wallet_uuid", "") != imp.wallet_uuid) continue;
             auto cents = stmt::parse_amount(op.value("amount", ""));
             std::string date = op.value("date", "").substr(0, 10);
-            if (cents) out.push_back({op.value("operation_uuid", ""), date, *cents});
+            if (cents) out.push_back({op.value("operation_uuid", ""), date, *cents, op.value("category_name", "")});
         }
         if (!res.body.value("has_more", false)) return true;
         cursor = "&cursor_date=" + reports::url_encode(res.body.value("next_cursor_date", "")) +
