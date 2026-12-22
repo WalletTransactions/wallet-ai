@@ -205,6 +205,45 @@ TEST(chat_prompt_substitutions_and_real_file) {
     CHECK_THROWS(llm::load_prompt(std::string(WALLET_AI_SOURCE_DIR) + "/prompts/no-such-chat.txt"));
 }
 
+TEST(chat_currency_named) {
+    auto said = [](const std::string& text, const std::string& iso) {
+        // Валюта в ответе ассистента не считается: её мог назвать не пользователь.
+        std::vector<chat::Message> m{{chat::Role::Assistant, "Потрачено 100 RUB, 5 EUR, 7 USD, 1 GBP.", {}, {}, nullptr},
+                                     {chat::Role::User, text, {}, {}, nullptr}};
+        return chat::currency_named(m, iso);
+    };
+    for (const char* t : {"сколько в рублях?", "в Рублях", "траты в руб.", "5000 руб", "итог в ₽", "total in RUB", "в rub"}) CHECK(said(t, "RUB"));
+    for (const char* t : {"сколько потратил в ноябре?", "сколько ушло на рубашки", "в евро"}) CHECK(!said(t, "RUB"));
+    CHECK(said("капитал в Евро", "EUR"));
+    CHECK(said("в долларах", "usd"));
+    CHECK(said("сколько $", "USD"));
+    CHECK(said("в фунтах", "GBP"));
+    CHECK(!said("какой у меня капитал?", "EUR"));
+    CHECK(!said("какой у меня капитал?", ""));
+    // Редкую валюту модель не выдумывает, а слов для неё здесь нет — не трогаем.
+    CHECK(said("в сербских динарах", "RSD"));
+}
+
+TEST(chat_loop_drops_currency_nobody_named) {
+    Bench b([](int i, const std::vector<chat::Message>&, bool) {
+        if (i % 2 == 0) return tool_turn("spending_by_category", {{"from", "2026-11-01"}, {"to", "2026-11-30"}, {"currency", "RUB"}}, "c1");
+        return text_turn("За ноябрь ушло 100 RUB.");
+    });
+    std::vector<bool> passed;
+    b.mcp.on_call = [&](const std::string&, const json& args) {
+        passed.push_back(args.contains("currency"));
+        CHECK_EQ(args.value("from", ""), std::string("2026-11-01"));
+        mcp::CallResult r;
+        r.status = mcp::Status::Ok;
+        r.content = "{}";
+        return r;
+    };
+    chat::run(b.job("сколько потратил в ноябре?"), b.agent);
+    chat::run(b.job("а теперь?"), b.agent); // рубли есть только в прошлом ответе
+    chat::run(b.job("сколько потратил в ноябре в рублях?"), b.agent);
+    CHECK((passed == std::vector<bool>{false, false, true}));
+}
+
 TEST(chat_loop_nanny_error_then_baby_sitter) {
     Bench b([](int i, const std::vector<chat::Message>&, bool) {
         if (i == 0) return tool_turn("spending_by_category", {{"from", "2026-09-01"}, {"to", "2026-09-30"}, {"category", "Няня"}}, "c1");

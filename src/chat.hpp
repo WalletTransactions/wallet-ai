@@ -108,6 +108,11 @@ struct Agent {
     std::function<std::time_t()> wall_now = [] { return std::time(nullptr); };
 };
 
+// Назвал ли пользователь в этих сообщениях валюту iso. Маленькая модель подставляет
+// инструментам RUB сама, и сервер считал бы не в валюте из настроек. Проверяются только
+// валюты, которые она угадывает (EUR, USD, RUB, GBP); про остальные ответ — true.
+bool currency_named(const std::vector<Message>& messages, const std::string& iso);
+
 // Связь цикла с журналом событий задания (change chat-sse-events). Пустые
 // функции — цикл работает как раньше, без потока.
 struct Hooks {

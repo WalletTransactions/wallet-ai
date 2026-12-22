@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <set>
 
 #include "chat_metrics.hpp"
+#include "statement/textutil.hpp"
 #include "util/log.hpp"
 
 using nlohmann::json;
@@ -53,6 +55,35 @@ parse_expense::Outcome failed(parse_expense::Outcome out, const std::string& fai
 }
 
 } // namespace
+
+bool currency_named(const std::vector<Message>& messages, const std::string& iso) {
+    static const std::map<std::string, std::vector<std::string>> kWords = {
+        {"rub", {"rub", "₽", "рубл"}},
+        {"eur", {"eur", "€", "евро"}},
+        {"usd", {"usd", "$", "доллар", "бакс", "dollar"}},
+        {"gbp", {"gbp", "£", "фунт", "pound"}},
+    };
+    if (iso.empty()) return false;
+    const std::string code = stmt::lower(iso);
+    auto words = kWords.find(code);
+    if (words == kWords.end()) return true;
+    for (const auto& m : messages) {
+        if (m.role != Role::User) continue;
+        const std::string text = stmt::lower(m.text);
+        for (const auto& w : words->second) {
+            if (text.find(w) != std::string::npos) return true;
+        }
+        if (code != "rub") continue;
+        // «руб» отдельным словом: дальше не кириллица, иначе это «рубашка».
+        const std::string rub = "руб";
+        for (std::size_t at = text.find(rub); at != std::string::npos; at = text.find(rub, at + rub.size())) {
+            const std::size_t end = at + rub.size();
+            const unsigned char next = end < text.size() ? static_cast<unsigned char>(text[end]) : 0;
+            if (next != 0xD0 && next != 0xD1) return true;
+        }
+    }
+    return false;
+}
 
 bool valid_conversation_id(const std::string& id) {
     if (id.empty() || id.size() > kMaxConversationIdChars) return false;
@@ -307,8 +338,14 @@ parse_expense::Outcome run(const jobs::Job& job, Agent& agent, const Hooks& hook
                 publish("tool", {{"name", call.name}, {"outcome", "error"}});
             } else {
                 if (remaining_ms() <= 0) return finish(failed(out, "timeout", "deadline"));
+                json args = call.args;
+                if (args.contains("currency") && args["currency"].is_string() &&
+                    !currency_named(messages, args["currency"].get<std::string>())) {
+                    args.erase("currency");
+                    out.log["currency_dropped"] = true;
+                }
                 mcp::CallResult c =
-                    agent.mcp->call_tool(session, call.name, call.args, agent.cfg.tool_result_max_chars, remaining_ms());
+                    agent.mcp->call_tool(session, call.name, args, agent.cfg.tool_result_max_chars, remaining_ms());
                 tools_called.push_back(call.name);
                 if (c.status == mcp::Status::Ok) {
                     r.content = c.content;
