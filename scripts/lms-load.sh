@@ -27,6 +27,8 @@
 #   LMS_PORT         порт сервера                  (1234)
 #   LMS_BIND         адрес сервера                 (0.0.0.0 — иначе из docker не достучаться;
 #                    порт в файрволе открывать только для 172.16.0.0/12)
+#   LMS_EMBED_KEY    модель эмбеддингов wallet-docs, грузится на процессор
+#                    (text-embedding-nomic-embed-text-v1.5; пусто — не грузить)
 #   LLM_API_KEY      токен LM Studio для проверки  (если не задан — из LMS_SECRETS_FILE)
 #   LMS_SECRETS_FILE файл с LLM_API_KEY            (~/.config/wallet-secrets/prod/wallet-ai.env —
 #                    тот же токен, что у wallet-ai контура)
@@ -57,6 +59,7 @@ LMS_IDENTIFIER="${LMS_IDENTIFIER:-wallet-parse}"
 LMS_CONTEXT="${LMS_CONTEXT:-16384}"
 LMS_GPU="${LMS_GPU:-max}"
 LMS_TTL="${LMS_TTL:-0}"
+LMS_EMBED_KEY="${LMS_EMBED_KEY-text-embedding-nomic-embed-text-v1.5}"
 LMS_PORT="${LMS_PORT:-1234}"
 LMS_BIND="${LMS_BIND:-0.0.0.0}"
 LMS_SECRETS_FILE="${LMS_SECRETS_FILE:-$HOME/.config/wallet-secrets/prod/wallet-ai.env}"
@@ -172,4 +175,56 @@ elif [[ "$code" == "401" ]]; then
 else
     echo "GET /v1/models на :$LMS_PORT: HTTP ${code:-нет ответа}, $LMS_IDENTIFIER не найдена" >&2
     exit 1
+fi
+
+# 4. Модель эмбеддингов для справки (wallet-docs). Без неё справка молча ищет только по
+#    словам. JIT-загрузка не выручает: движок CUDA даже с `--gpu off` просит ~94 МБ
+#    видеопамяти, а её занимает основная модель («cudaMalloc failed: out of memory»).
+#    Поэтому на время загрузки выбирается процессорный движок, затем прежний возвращается.
+#    Сбой здесь — предупреждение, а не ошибка: основная модель уже работает.
+embed_loaded() { # загружена и не временно (у JIT-загрузки есть TTL)
+    "$LMS_BIN" ps --json 2>/dev/null \
+        | jq -e --arg id "$LMS_EMBED_KEY" 'any(.[]; .identifier == $id and .ttlMs == null)' >/dev/null
+}
+
+embed_answers() { # `lms ps` показывает модель и во время неудачной загрузки — проверяем запросом
+    local code
+    code="$(curl -sS -m 30 -o /dev/null -w '%{http_code}' "${auth[@]}" -H 'Content-Type: application/json' \
+        -d "{\"model\":\"$LMS_EMBED_KEY\",\"input\":[\"search_query: проверка\"]}" \
+        "http://127.0.0.1:$LMS_PORT/v1/embeddings" 2>/dev/null || true)"
+    [[ "$code" == "200" ]] || { echo "POST /v1/embeddings: HTTP ${code:-нет ответа}" >&2; return 1; }
+}
+
+load_embeddings() {
+    local engines cpu selected rc=0
+    engines="$("$LMS_BIN" runtime ls 2>/dev/null)" || return 1
+    cpu="$(awk '{print $1}' <<<"$engines" | grep -E '^llama\.cpp-linux-x86_64-avx2@' | sort -V | tail -n 1 || true)"
+    selected="$(awk '/✓/ && /GGUF/ {print $1}' <<<"$engines")"
+    [[ -n "$cpu" && -n "$selected" ]] || { echo "нет процессорного движка llama.cpp (lms runtime ls)" >&2; return 1; }
+    "$LMS_BIN" ps --json 2>/dev/null | jq -e --arg id "$LMS_EMBED_KEY" 'any(.[]; .identifier == $id)' >/dev/null \
+        && "$LMS_BIN" unload "$LMS_EMBED_KEY" >/dev/null 2>&1
+    echo "загружаю $LMS_EMBED_KEY на процессор ($cpu)"
+    # Прежний движок вернуть при любом исходе, в том числе по сигналу.
+    trap '"$LMS_BIN" runtime select "$selected" >/dev/null 2>&1' EXIT
+    "$LMS_BIN" runtime select "$cpu" >/dev/null 2>&1 \
+        && timeout 90 "$LMS_BIN" load "$LMS_EMBED_KEY" --identifier "$LMS_EMBED_KEY" --gpu off --yes >/dev/null 2>&1 \
+        || rc=1
+    "$LMS_BIN" runtime select "$selected" >/dev/null 2>&1 || rc=1
+    trap - EXIT
+    return "$rc"
+}
+
+if [[ -n "$LMS_EMBED_KEY" ]]; then
+    if embed_loaded; then
+        echo "модель $LMS_EMBED_KEY уже загружена"
+    else
+        load_embeddings || echo "предупреждение: $LMS_EMBED_KEY не загрузилась — справка будет искать только по словам" >&2
+    fi
+    if [[ -z "${LLM_API_KEY:-}" ]]; then
+        echo "эмбеддинги запросом не проверены — нет LLM_API_KEY" >&2
+    elif embed_loaded && embed_answers; then # на чужой id отвечает другая загруженная модель
+        echo "ok: $LMS_EMBED_KEY отвечает"
+    else
+        echo "предупреждение: эмбеддинги не работают — справка будет искать только по словам" >&2
+    fi
 fi
