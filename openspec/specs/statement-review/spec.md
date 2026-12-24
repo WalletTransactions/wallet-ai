@@ -45,19 +45,22 @@
 
 ### Requirement: Группы строк
 Ответ SHALL раскладывать строки по группам с числом строк в каждой: `ready`
-(есть категория, проверки пройдены, не дубль), `needs_category`,
+(есть категория, а у перевода — второй кошелёк; проверки пройдены, не дубль), `needs_category`,
 `possible_duplicate`, `check` (не прошла проверку суммы, даты или валюты),
-`exists`, `imported`, `income_transfer`, а также `unparsed` — строки исходника
+`exists`, `imported`, `income` (доходы), `transfer` (переводы, которым не
+хватает кошелька, направления или той же валюты), `ignored`, а также
+`unparsed` — строки исходника
 «не разобрано». У каждой строки есть номера и текст строк-источников.
 
 #### Scenario: Сводка
 - **WHEN** клиент открывает готовый импорт на 47 строк
-- **THEN** в ответе `groups: {ready: 31, needs_category: 6, possible_duplicate: 3, check: 0, exists: 5, imported: 0, income_transfer: 2, unparsed: 1}` и строки с полем `group`
+- **THEN** в ответе `groups: {ready: 31, needs_category: 6, possible_duplicate: 3, check: 0, exists: 5, imported: 0, income: 1, transfer: 1, ignored: 0, unparsed: 1}` и строки с полем `group`
 
 ### Requirement: Правки строк
 `PATCH /api/ai/imports/{id}/rows` SHALL принимать пачку правок `{row_id,
-category_uuid?, amount?, date?, comment?, decision?}`, где `decision` —
-`include`, `skip`, `duplicate`. Правка суммы или даты снимает соответствующий
+category_uuid?, amount?, date?, dir?, comment?,
+decision?, counter_wallet_uuid?, flow?}`, где `decision` —
+`include`, `skip`, `duplicate`, `ignore`. Правка суммы или даты снимает соответствующий
 `check`, но сумма должна быть положительной, а дата — не в будущем. Ответ —
 обновлённые строки и группы. Правки сохраняются в базе и переживают закрытие
 страницы.
@@ -80,10 +83,11 @@ category_uuid?, amount?, date?, comment?, decision?}`, где `decision` —
 - **THEN** строка 42 исчезает из `unparsed`, новая строка — в `ready` или `needs_category`
 
 ### Requirement: Готовые операции
-Для строк группы `ready` с `decision` не `skip` ответ SHALL содержать готовую
+Для строк-расходов группы `ready` с `decision` не `skip` ответ SHALL содержать готовую
 операцию: `uuid` (`op_uuid`), `date` (`YYYY-MM-DD 12:00:00`), `acc_fr_uuid`
 (кошелёк импорта), `acc_to_uuid` (категория), `amount`, `comment` (описание из
-выписки, обрезанное до 255 символов). Клиент шлёт их в `POST /sync/push` сам.
+выписки, обрезанное до 255 символов). Операция
+перевода — в `statement-transfers`. Клиент шлёт их в `POST /sync/push` сам.
 
 #### Scenario: Операция строки
 - **WHEN** строка `YANDEX*GO`, 450.00, 2026-09-12, категория «Такси»
