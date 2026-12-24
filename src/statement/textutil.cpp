@@ -101,6 +101,14 @@ std::vector<std::string> split_lines(const std::string& text) {
     return out;
 }
 
+std::string clamp_line(const std::string& line) {
+    if (line.size() <= kMaxStmtLineChars) return line;
+    std::size_t cut = kMaxStmtLineChars;
+    // Не рвать UTF-8 посередине: отступаем с continuation-байтов (10xxxxxx).
+    while (cut > 0 && (static_cast<unsigned char>(line[cut]) & 0xC0) == 0x80) --cut;
+    return line.substr(0, cut);
+}
+
 bool has_digit(const std::string& s) {
     for (char c : s) {
         if (c >= '0' && c <= '9') return true;

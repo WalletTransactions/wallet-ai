@@ -19,7 +19,7 @@ std::size_t cost_of(const std::string& line) {
 bool starts_with_date(const std::string& line) {
     static const std::regex re(
         R"(^ *(\d{1,2}[./]\d{1,2}([./]\d{2,4})?|\d{4}-\d{1,2}-\d{1,2}|\d{1,2} (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря))(?!\d))");
-    std::string s = normalize_spaces(lower(line));
+    std::string s = normalize_spaces(lower(clamp_line(line)));
     return std::regex_search(s, re) && !dates_in_line(s).empty();
 }
 

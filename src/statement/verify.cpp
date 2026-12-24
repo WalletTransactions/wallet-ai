@@ -178,7 +178,7 @@ std::string to_iso(int y, int m, int d) {
 
 std::vector<Date> dates_in_line(const std::string& line, const std::vector<std::string>& formats) {
     std::vector<Date> out;
-    std::string s = prepare(line);
+    std::string s = prepare(clamp_line(line));
     for (auto it = std::sregex_iterator(s.begin(), s.end(), full_re()); it != std::sregex_iterator(); ++it) {
         const auto& m = *it;
         bool four = m[4].length() == 4;
@@ -229,7 +229,7 @@ std::vector<Date> dates_in_line(const std::string& line, const std::vector<std::
 
 std::vector<Amount> amounts_in_line(const std::string& line) {
     std::vector<Amount> out;
-    std::string s = strip_dates(normalize_spaces(line));
+    std::string s = strip_dates(normalize_spaces(clamp_line(line)));
     for (auto it = std::sregex_iterator(s.begin(), s.end(), amount_re()); it != std::sregex_iterator(); ++it) {
         const auto& m = *it;
         std::string sign = m[2];
@@ -289,11 +289,11 @@ bool money_line(const std::string& line) {
         if (a.two_decimals) return true;
     }
     // Суммы без хвостовых нулей («-31», «-76.1»): строка с датой в начале и числом.
-    return !amounts.empty() && std::regex_search(normalize_spaces(line), leading_date_re());
+    return !amounts.empty() && std::regex_search(normalize_spaces(clamp_line(line)), leading_date_re());
 }
 
 bool is_date_header(const std::string& line) {
-    std::string s = prepare(line);
+    std::string s = prepare(clamp_line(line));
     if (dates_in_line(line).empty() || money_line(line)) return false;
     std::string rest = std::regex_replace(s, full_re(), "$1 ");
     rest = std::regex_replace(rest, iso_re(), "$1 ");
@@ -324,8 +324,8 @@ bool is_date_header(const std::string& line) {
 bool is_total_line(const std::string& line, const std::vector<std::string>& extra_stop_words) {
     // Строка с датой в начале — операция («04.10.2026 … Проценты на остаток
     // +16 721.85»), а не итог: иначе её пропуск моделью не виден в «не разобрано».
-    if (std::regex_search(normalize_spaces(line), leading_date_re())) return false;
-    std::string s = lower(line);
+    if (std::regex_search(normalize_spaces(clamp_line(line)), leading_date_re())) return false;
+    std::string s = lower(clamp_line(line));
     for (const char* w : {"итого", "остаток", "баланс"}) {
         if (contains_word(s, w)) return true;
     }
