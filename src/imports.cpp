@@ -265,6 +265,12 @@ Reply Service::create(const User& u, const json& body) {
     }
     const stmt::Profile* builtin = stmt::find_profile(profiles_, imp.profile_id);
     if (builtin != nullptr) imp.profile_version = builtin->version;
+    // Обрывки водяного знака — пустые строки: номера те же, храним уже чистый текст.
+    if (builtin != nullptr && builtin->clean.max_chars > 0) {
+        stmt::clean_lines(lines, builtin->clean);
+        imp.source_text.clear();
+        for (const auto& l : lines) imp.source_text += l + "\n";
+    }
 
     // CSV известного формата — по колонкам профиля, без заданий LLM (D11):
     // строки сразу в базу, планировщик переходит к категориям.
@@ -894,6 +900,11 @@ std::string Service::profile_prompt_for(const stmt::ImportRec& imp) {
 stmt::CheckRules Service::check_rules_for(const stmt::ImportRec& imp) const {
     if (const auto* p = stmt::find_profile(profiles_, imp.profile_id)) return p->check;
     return {};
+}
+
+bool Service::cleans_text(const stmt::ImportRec& imp) const {
+    const auto* p = stmt::find_profile(profiles_, imp.profile_id);
+    return p != nullptr && p->clean.max_chars > 0;
 }
 
 } // namespace imports

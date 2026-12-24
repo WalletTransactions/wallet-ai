@@ -498,6 +498,160 @@ TEST(weavepay_sample_detect_and_dates) {
     CHECK_EQ(uncovered_lines(lines, 1, static_cast<int>(lines.size()), {}, weave->check.stop_words).size(), 21u);
 }
 
+TEST(profile_clean_and_row_window) {
+    const std::string base = "# version: t-1\nid: t\nname: T\n[signature]\nx\n";
+    auto p = parse_profile(base + "[check]\nrow_window: 5\n[clean]\ndrop_short_without: €\ndrop_max_chars: 4\n");
+    CHECK_EQ(p.check.row_window, 5);
+    CHECK_EQ(p.clean.max_chars, 4);
+    std::vector<std::string> lines = {"   i s", "off", "  t .", "10 Dec 2026  WWW.VOLI.ME  Approved", "ta te", "KFC €", "7", "итог", "\xC2\xA0o ff"};
+    clean_lines(lines, p.clean);
+    CHECK(lines == std::vector<std::string>({"", "", "", "10 Dec 2026  WWW.VOLI.ME  Approved", "", "KFC €", "7", "", ""}));
+
+    auto plain = parse_profile(base);
+    CHECK_EQ(plain.check.row_window, 0);
+    std::vector<std::string> same = {"off", " i s"};
+    clean_lines(same, plain.clean);
+    CHECK(same == std::vector<std::string>({"off", " i s"}));
+
+    for (const char* bad : {"[clean]\ndrop_max_chars: много\n", "[clean]\ndrop_max_chars: 0\n", "[clean]\ndrop_short_without: €\n",
+                            "[clean]\nx: 1\n", "[check]\nrow_window: -1\n", "[check]\nrow_window: 5 строк\n"}) {
+        bool threw = false;
+        try {
+            parse_profile(base + bad);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+}
+
+TEST(numbered_text_without_blanks_keeps_numbers) {
+    CHECK_EQ(numbered_text({"a", "", " ", "b"}, 1, 4, true), std::string("1| a\n4| b\n"));
+    CHECK_EQ(numbered_text({"a", "", "b"}, 1, 3), std::string("1| a\n2| \n3| b\n"));
+}
+
+TEST(verify_rows_window) {
+    auto check = [](const std::vector<std::string>& lines, int window, const std::vector<Candidate>& rows) {
+        auto ctx = ctx_for(lines, "2026-12-12");
+        ctx.wallet_currency = "EUR";
+        ctx.rules.date_formats = {"D MON"};
+        ctx.rules.row_window = window;
+        std::vector<std::string> out;
+        for (const auto& v : verify_rows(rows, ctx)) out.push_back(v ? v->check : "нет");
+        return out;
+    };
+    using Checks = std::vector<std::string>;
+    auto row = [](std::vector<int> lines, const char* date, const char* amount) {
+        return Candidate{std::move(lines), date, amount, "expense", "", "X"};
+    };
+
+    // Сумма ниже lines; без окна — как раньше.
+    std::vector<std::string> below = {"24 Nov 2026 APOTEKA", "", "", "Approved € -10.11 € -10.11"};
+    CHECK(check(below, 5, {row({1}, "2026-11-24", "10.11")}) == Checks({""}));
+    CHECK(check(below, 0, {row({1}, "2026-11-24", "10.11")}) == Checks({"amount_not_in_text"}));
+    // За окном не ищем.
+    CHECK(check({"24 Nov 2026 A", "x", "y", "€ -10.11"}, 2, {row({1}, "2026-11-24", "10.11")}) ==
+          Checks({"amount_not_in_text"}));
+
+    // Сумма соседа чужую строку не подтверждает, порядок ответа не важен.
+    std::vector<std::string> neighbour = {"24 Nov 2026 A Approved", "25 Nov 2026 B Approved € -10.11"};
+    CHECK(check(neighbour, 5, {row({1}, "2026-11-24", "10.11"), row({2}, "2026-11-25", "10.11")}) ==
+          Checks({"amount_not_in_text", ""}));
+    // Две одинаковые покупки — каждой своя строка.
+    std::vector<std::string> twins = {"24 Nov 2026 A", "€ -10.11", "24 Nov 2026 A", "€ -10.11"};
+    CHECK(check(twins, 5, {row({1}, "2026-11-24", "10.11"), row({3}, "2026-11-24", "10.11")}) == Checks({"", ""}));
+    // Повтор операции моделью не забирает вторую сумму.
+    CHECK(check({"24 Nov 2026 A", "€ -10.11"}, 5, {row({1}, "2026-11-24", "10.11"), row({1}, "2026-11-24", "10.11")}) ==
+          Checks({"", ""}));
+
+    // Дата между названными строками и выше них.
+    std::vector<std::string> inside = {"h i", "30 Nov 2026 VOLI41 Approved", "me", "€ -9.91 € -9.91"};
+    CHECK(check(inside, 6, {row({1, 4}, "2026-11-30", "9.91")}) == Checks({""}));
+    CHECK(check(inside, 6, {row({4}, "2026-11-30", "9.91")}) == Checks({""}));
+    CHECK(check(inside, 6, {row({4}, "2026-11-29", "9.91")}) == Checks({"date_not_in_text"}));
+    // Дата выше целой чужой операции — не наша.
+    CHECK(check({"30 Nov 2026 A", "29 Nov 2026 B € -1.00", "€ -9.91"}, 6, {row({3}, "2026-11-30", "9.91")}) ==
+          Checks({"date_not_in_text"}));
+
+    // Две даты, две суммы: у каждой своя дата, чужая рядом не годится.
+    std::vector<std::string> torn = {"07 Dec 2026", "04 Dec 2026", "SHOP19", "SHOP32", "€ -29.17", "€ -13.13", "€ -29.17", "€ -13.13"};
+    CHECK(check(torn, 6, {row({3, 5}, "2026-12-07", "29.17"), row({4, 6}, "2026-12-04", "13.13")}) == Checks({"", ""}));
+    CHECK(check(torn, 6, {row({3, 5}, "2026-12-04", "29.17"), row({2, 6}, "2026-12-07", "13.13")}) ==
+          Checks({"date_not_in_text", "date_not_in_text"}));
+    CHECK(check(torn, 6, {row({1, 2, 5}, "2026-12-04", "29.17")}) == Checks({"date_not_in_text"}));
+    // Первую операцию модель пропустила — вторая всё равно со второй датой.
+    CHECK(check(torn, 6, {row({4, 6}, "2026-12-04", "13.13")}) == Checks({""}));
+    CHECK(check(torn, 6, {row({4, 6}, "2026-12-07", "13.13")}) == Checks({"date_not_in_text"}));
+}
+
+// lines, даты и суммы — ответ модели на настоящую выписку (импорт 2026-12-12),
+// суммы пересчитаны, как в образце. Без окна и очистки 7 строк были с пометками.
+TEST(weavepay_torn_rows_verified) {
+    std::string dir = std::string(WALLET_AI_SOURCE_DIR);
+    auto profiles = load_profiles(dir + "/prompts/banks");
+    const auto* weave = find_profile(profiles, "weavepay");
+    REQUIRE(weave != nullptr);
+    std::FILE* f = std::fopen((dir + "/tests/statements/weavepay/statement_torn.txt").c_str(), "rb");
+    REQUIRE(f != nullptr);
+    std::string raw;
+    char buf[4096];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) raw.append(buf, n);
+    std::fclose(f);
+    auto lines = split_lines(raw);
+    CHECK(matching_profiles(profiles, lines) == std::vector<std::string>{"weavepay"});
+    auto total = lines.size();
+    clean_lines(lines, weave->clean);
+    CHECK_EQ(lines.size(), total);
+
+    std::vector<Candidate> rows;
+    auto add = [&](std::vector<int> ns, const char* date, const char* amount, const char* dir_ = "expense") {
+        rows.push_back({std::move(ns), date, amount, dir_, "", "X"});
+    };
+    add({67, 70}, "2026-12-10", "42.73");
+    add({78, 80}, "2026-12-10", "2.77");
+    add({80, 83}, "2026-12-09", "109.50");
+    add({85, 89}, "2026-12-09", "39.60");
+    add({89, 96}, "2026-12-09", "25.04");
+    add({102, 105}, "2026-12-07", "5.06");
+    add({110, 113}, "2026-12-07", "21.29");
+    add({123, 126}, "2026-12-04", "29.20");
+    add({129, 132}, "2026-12-03", "7.96");
+    add({135, 138}, "2026-12-02", "1.36");
+    add({142, 145}, "2026-12-02", "11.78");
+    add({151, 157}, "2026-11-30", "7.23");
+    add({163, 166}, "2026-11-29", "74.09");
+    add({169, 172}, "2026-11-25", "4.21");
+    add({175}, "2026-11-25", "73.78");
+    add({177}, "2026-11-24", "7.38");
+    add({187}, "2026-11-21", "8.25");
+    add({189}, "2026-11-12", "11.88");
+    add({199}, "2026-11-11", "61.33");
+    add({204}, "2026-11-11", "15.80");
+    add({208}, "2026-11-05", "5.66");
+    add({214}, "2026-11-04", "657.00", "transfer");
+    add({220}, "2026-11-04", "42.22");
+    auto ctx = ctx_for(lines, "2026-12-12");
+    ctx.wallet_currency = "EUR";
+    ctx.period = find_period(lines);
+    ctx.rules = weave->check;
+    std::set<int> covered;
+    for (const auto& v : verify_rows(rows, ctx)) {
+        REQUIRE(v.has_value());
+        CHECK_EQ(v->check, std::string(""));
+        covered.insert(v->lines.begin(), v->lines.end());
+    }
+    // 13,13 (здесь 9,58) модель тогда не вернула — видна в «не разобрано».
+    // Остальное — вторая колонка сумм на своей строке у порванных операций.
+    CHECK(uncovered_lines(lines, 1, static_cast<int>(lines.size()), covered, ctx.rules.stop_words) ==
+          std::vector<int>({72, 115, 116, 118, 146}));
+
+    // 07 Dec вместо 04 Dec — ошибка модели, которую должна поймать проверка.
+    rows.push_back({{106, 115}, "2026-12-07", "9.58", "expense", "", "TEAMEDICA32"});
+    CHECK_EQ(verify_rows(rows, ctx).back()->check, std::string("date_not_in_text"));
+    rows.back().date = "2026-12-04";
+    CHECK_EQ(verify_rows(rows, ctx).back()->check, std::string(""));
+}
+
 TEST(wirex_sample_by_columns) {
     std::string dir = std::string(WALLET_AI_SOURCE_DIR);
     auto profiles = load_profiles(dir + "/prompts/banks");

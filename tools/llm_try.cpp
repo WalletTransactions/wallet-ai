@@ -86,6 +86,7 @@ int run_statement(const llm::Config& cfg, const std::string& path, const std::st
     auto client = llm::make_http_client(cfg, llm::load_prompt("prompts/expense.txt"), prompts);
     std::string profile_text;
     stmt::CheckRules rules;
+    bool skip_blank = false;
     std::string profile_version = "none";
     std::optional<std::vector<stmt::ColumnRow>> by_columns;
     if (!profile_path.empty()) {
@@ -95,6 +96,8 @@ int run_statement(const llm::Config& cfg, const std::string& path, const std::st
         auto p = stmt::parse_profile(pbuf.str());
         profile_text = stmt::profile_prompt(&p, {}, 500);
         rules = p.check;
+        stmt::clean_lines(lines, p.clean);
+        skip_blank = p.clean.max_chars > 0;
         profile_version = p.version;
         if (ext == "csv") by_columns = stmt::parse_by_columns(p, lines);
     }
@@ -138,7 +141,7 @@ int run_statement(const llm::Config& cfg, const std::string& path, const std::st
     }
     for (const auto& c : plans) {
         llm::RowsRequest req;
-        req.numbered_text = stmt::numbered_text(lines, c.first_line, c.last_line);
+        req.numbered_text = stmt::numbered_text(lines, c.first_line, c.last_line, skip_blank);
         req.date_context = c.date_context;
         req.today = today;
         req.period = period.from.empty() ? "" : period.from + " — " + period.to;
@@ -161,8 +164,11 @@ int run_statement(const llm::Config& cfg, const std::string& path, const std::st
         ctx.rules = rules;
         int ok = 0;
         int bad = 0;
+        std::vector<stmt::Candidate> candidates;
         for (const auto& row : r.rows) {
-            auto v = stmt::verify_row({row.lines, row.date, row.amount, row.dir, row.currency, row.description}, ctx);
+            candidates.push_back({row.lines, row.date, row.amount, row.dir, row.currency, row.description});
+        }
+        for (const auto& v : stmt::verify_rows(candidates, ctx)) {
             if (!v) continue;
             if (v->check.empty()) {
                 ++ok;

@@ -213,13 +213,24 @@ curl "$GW/api/ai/jobs/$ID?wait=25" -H "Authorization: Bearer $T"
    отмечает `POST …/committed`.
 
 Профили формата — `prompts/banks/*.txt` (встроенные: `tbank` — PDF ТБанка,
-`wirex` — CSV Wirex, `weavepay` — PDF Weave Pay (разбор слабый, см. design); секции `[signature]`, `[hints]`, `[examples]`, `[check]`
-с `stop_words`/`date_formats`/`expense_word`/`transfer_words`, `[columns]`,
-`[types]`, см. `src/statement/profiles.hpp`) и свои форматы пользователя:
+`wirex` — CSV Wirex, `weavepay` — PDF Weave Pay; секции `[signature]`, `[hints]`, `[examples]`, `[check]`
+с `stop_words`/`date_formats`/`expense_word`/`transfer_words`/`row_window`, `[clean]`,
+`[columns]`, `[types]`, см. `src/statement/profiles.hpp`) и свои форматы пользователя:
 пример добавляется из каждой правки суммы, даты или направления, ключ —
 отпечаток строки заголовка колонок. Обезличенные образцы выписок —
 `tests/statements/<bank>/`; прогон без сервиса — `wallet_ai_llm_try
 --statement … --profile prompts/banks/<bank>.txt`.
+
+Для выписок, где строки таблицы порваны (водяной знак Weave Pay), профиль задаёт:
+- `[clean]` `drop_short_without: €`, `drop_max_chars: 4` — строка без цифр и без
+  этих символов, в которой не больше 4 значимых символов, становится пустой до
+  разбора и хранится уже пустой; номера строк не меняются, модели пустые не
+  показываются;
+- `[check]` `row_window: 6` — сумма, которой нет в названных моделью строках,
+  ищется между ними и в 6 непустых строках рядом (строка с суммой другой операции
+  не засчитывается), а дата — в строке суммы или в ближайшей строке с датой выше;
+  под несколькими датами подряд k-я сумма сверяется с k-й датой.
+Без этих параметров текст и проверка прежние.
 
 Фоновые задания идут после интерактивных: трата текстом ждёт не больше
 одного фрагмента. Импорт хранится в базе `ai` (`migrations/`, накат —

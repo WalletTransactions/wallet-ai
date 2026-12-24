@@ -111,6 +111,8 @@ public:
     // Для планировщика: часть промпта профиля и параметры проверки импорта.
     std::string profile_prompt_for(const stmt::ImportRec& imp);
     stmt::CheckRules check_rules_for(const stmt::ImportRec& imp) const;
+    // Профиль вычищает текст ([clean]): пустые строки модели не показываем.
+    bool cleans_text(const stmt::ImportRec& imp) const;
     const std::vector<stmt::Profile>& builtin_profiles() const { return profiles_; }
 
     // Будит планировщик (новый импорт, retry) и снимает задания удалённого.

@@ -22,8 +22,9 @@ bool starts_with_date(const std::string& line);
 // строки. Фрагменты без денежных сумм (шапка, подвал) не возвращаются.
 std::vector<ChunkPlan> plan_chunks(const std::vector<std::string>& lines, std::size_t max_chars);
 
-// «17| текст строки» для first..last — вход модели.
-std::string numbered_text(const std::vector<std::string>& lines, int first, int last);
+// «17| текст строки» для first..last — вход модели. skip_blank — без пустых строк
+// (номера остальных те же): у вычищенного текста их большинство.
+std::string numbered_text(const std::vector<std::string>& lines, int first, int last, bool skip_blank = false);
 
 // Строк с денежной суммой во фрагменте — от них считается max_tokens.
 int money_lines(const std::vector<std::string>& lines, int first, int last);

@@ -63,6 +63,7 @@ struct CheckRules {
     std::vector<std::string> date_formats;
     std::string expense_word; // «Списание»: строка с этим словом — расход
     std::vector<std::string> transfer_words; // «Перевод себе»: строка с этими словами — перевод
+    int row_window = 0; // непустых строк вокруг lines, где ещё искать сумму и дату; 0 — только lines
 };
 
 // Строка-кандидат от модели.
@@ -99,6 +100,14 @@ struct Verified {
 // nullopt — у строки нет ни одной строки-источника внутри фрагмента: её
 // нечем подтвердить и некуда показать, такая строка отбрасывается.
 std::optional<Verified> verify_row(const Candidate& c, const VerifyContext& ctx);
+
+// Все строки одного ответа модели. Без row_window — verify_row по каждой. С ним
+// сумма, которой нет в lines, ищется внутри их промежутка (модель часто называет
+// только первую и последнюю строку) и в row_window непустых строк рядом, а дата —
+// в ближайшей строке с датой выше суммы; найденная строка добавляется к lines.
+// Сумма другой операции второй раз не засчитывается; из нескольких дат подряд
+// каждая достаётся своей операции по порядку.
+std::vector<std::optional<Verified>> verify_rows(const std::vector<Candidate>& rows, const VerifyContext& ctx);
 
 // Строки first..last с денежной суммой, не вошедшие в covered и не итоги.
 std::vector<int> uncovered_lines(const std::vector<std::string>& lines, int first, int last,

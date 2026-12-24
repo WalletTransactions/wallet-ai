@@ -4,7 +4,9 @@
 # знак «This is not an official statement» рассыпан по строкам отдельными
 # буквами, а строки таблицы иногда разорваны на две-три.
 # Примеры ниже обезличены: продавцы и суммы выдуманы.
-# version: weavepay-1
+# weavepay-2: обрывки водяного знака вырезаются ([clean]), сумма и дата ищутся
+# и рядом с названными моделью строками (row_window).
+# version: weavepay-2
 id: weavepay
 name: Weave Pay (PDF)
 
@@ -30,3 +32,8 @@ Status «Declined» — отклонено, не операция. «Pending» �
 stop_words: declined, page, generated on
 date_formats: D MON
 transfer_words: top up card balance
+row_window: 6
+
+[clean]
+drop_short_without: €
+drop_max_chars: 4
