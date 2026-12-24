@@ -13,6 +13,10 @@
 
 #include "statement/textutil.hpp"
 
+// Окружение процесса: подменяем на минимальное в ребёнке перед execlp, чтобы
+// pdftotext не унаследовал LLM_API_KEY/DATABASE_URL/секреты (statement/source #39).
+extern char** environ;
+
 namespace stmt {
 
 namespace {
@@ -148,7 +152,8 @@ std::string decode_text(const std::string& bytes) {
     return valid_utf8(s) ? s : cp1251_to_utf8(s);
 }
 
-std::optional<std::string> pdf_to_text(const std::string& pdf, int timeout_secs, std::size_t memory_bytes) {
+std::optional<std::string> pdf_to_text(const std::string& pdf, int timeout_secs, std::size_t memory_bytes,
+                                       std::size_t max_output_bytes) {
     int in_pipe[2];
     int out_pipe[2];
     if (pipe(in_pipe) != 0) return std::nullopt;
@@ -168,7 +173,16 @@ std::optional<std::string> pdf_to_text(const std::string& pdf, int timeout_secs,
         dup2(out_pipe[1], STDOUT_FILENO);
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) dup2(devnull, STDERR_FILENO);
-        for (int fd : {in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1]}) close(fd);
+        // Закрыть ВСЕ унаследованные дескрипторы разом (#39): пайпы, devnull, а
+        // также соединения с БД, слушающий сокет, HTTP-сокеты к LLM, лог-файл —
+        // pdftotext'у не нужен ни один. 0/1/2 (< 3) остаются. closefrom async-
+        // signal-safe, есть в glibc ≥2.34 (debian bookworm — 2.36).
+        closefrom(STDERR_FILENO + 1);
+        // Минимальное окружение: без LLM_API_KEY, ключа Anthropic, DATABASE_URL,
+        // AUTH_EXCHANGE_SECRET. environ читает и execlp (поиск бинаря по PATH), и
+        // ядро (окружение нового процесса) — одной подменой закрываем оба.
+        static char* minimal_env[] = {const_cast<char*>("PATH=/usr/bin:/bin"), nullptr};
+        environ = minimal_env;
         struct rlimit lim;
         lim.rlim_cur = lim.rlim_max = memory_bytes;
         setrlimit(RLIMIT_AS, &lim);
@@ -184,6 +198,7 @@ std::optional<std::string> pdf_to_text(const std::string& pdf, int timeout_secs,
     std::string out;
     std::size_t written = 0;
     bool writing = true;
+    bool overflow = false;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_secs + 2);
     char buf[65536];
     for (;;) {
@@ -212,7 +227,14 @@ std::optional<std::string> pdf_to_text(const std::string& pdf, int timeout_secs,
         }
         if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
             ssize_t n = read(out_pipe[0], buf, sizeof(buf));
-            if (n > 0) out.append(buf, static_cast<std::size_t>(n));
+            if (n > 0) {
+                if (out.size() + static_cast<std::size_t>(n) > max_output_bytes) {
+                    kill(pid, SIGKILL); // #39: битый/злонамеренный PDF не раздувает вывод
+                    overflow = true;
+                    break;
+                }
+                out.append(buf, static_cast<std::size_t>(n));
+            }
             if (n == 0) break; // EOF — процесс закрыл stdout
         }
     }
@@ -220,6 +242,7 @@ std::optional<std::string> pdf_to_text(const std::string& pdf, int timeout_secs,
     close(out_pipe[0]);
     int status = 0;
     waitpid(pid, &status, 0);
+    if (overflow) return std::nullopt;
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
     return out;
 }

@@ -705,6 +705,13 @@ TEST(source_files) {
     CHECK(pdf.error.empty());
     CHECK(pdf.text.find("KOFE 200,00") != std::string::npos);
     CHECK_EQ(extract_file("scan.pdf", b64(tiny_pdf("")), 100000).error, std::string("no_text"));
+
+    // #39: жёсткий потолок на вывод — pdftotext с крошечным max_output_bytes
+    // убивается, nullopt (битый/злонамеренный PDF не раздувает память);
+    // тот же PDF с нормальным лимитом извлекается (минимальное окружение и
+    // закрытые дескрипторы не мешают запуску).
+    CHECK(!pdf_to_text(tiny_pdf("12.09 KOFE 200,00"), 20, 256u * 1024 * 1024, 4).has_value());
+    CHECK(pdf_to_text(tiny_pdf("12.09 KOFE 200,00"), 20, 256u * 1024 * 1024, 1024).has_value());
 }
 
 namespace {
