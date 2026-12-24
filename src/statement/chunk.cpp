@@ -63,9 +63,10 @@ std::vector<ChunkPlan> plan_chunks(const std::vector<std::string>& lines, std::s
     return out;
 }
 
-std::string numbered_text(const std::vector<std::string>& lines, int first, int last) {
+std::string numbered_text(const std::vector<std::string>& lines, int first, int last, bool skip_blank) {
     std::string out;
     for (int n = first; n <= last && n <= static_cast<int>(lines.size()); ++n) {
+        if (skip_blank && trim(normalize_spaces(lines[n - 1])).empty()) continue;
         out += std::to_string(n) + "| " + squeeze_spaces(lines[n - 1]) + "\n";
     }
     return out;

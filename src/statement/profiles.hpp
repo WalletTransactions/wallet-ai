@@ -31,6 +31,13 @@ struct Columns {
     std::string currency;    // необязательна
 };
 
+// Очистка текста (секция [clean]): строка без цифр и без символов keep, в
+// которой не больше max_chars значимых символов, — мусор (обрывки водяного знака).
+struct CleanRules {
+    std::string keep;
+    int max_chars = 0; // 0 — секции нет, текст не меняется
+};
+
 struct Profile {
     std::string id;
     std::string name;
@@ -39,6 +46,7 @@ struct Profile {
     std::string hints;
     std::vector<Example> examples;      // до 3
     CheckRules check;
+    CleanRules clean;
     Columns columns;                           // date пусто — разбор только через LLM
     std::map<std::string, std::string> types;  // тип (lower) → expense | income | transfer
 };
@@ -49,6 +57,9 @@ struct ColumnRow {
     int line = 0; // номер строки в тексте, с 1
     Candidate candidate;
 };
+
+// Мусорные строки становятся пустыми, номера остальных не меняются.
+void clean_lines(std::vector<std::string>& lines, const CleanRules& rules);
 
 // Разбор CSV по [columns] без LLM. nullopt — у профиля нет колонок или в
 // заголовке (первая непустая строка) нет нужной колонки: тогда импорт идёт

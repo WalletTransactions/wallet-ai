@@ -53,6 +53,7 @@ public:
     bool skip_first = false;
     std::vector<std::vector<int>> rows_calls;
     std::string last_profile; // профиль из последнего extract_rows
+    std::string last_text;    // его фрагмент
     std::function<llm::ClassifyResult(const llm::ClassifyRequest&)> classify_fn;
     int classify_calls = 0;
 
@@ -63,6 +64,7 @@ public:
         llm::RowsResult out;
         out.status = llm::Status::Ok;
         last_profile = r.profile;
+        last_text = r.numbered_text;
         if (!rows_script.empty()) {
             out.status = rows_script.front();
             rows_script.erase(rows_script.begin());
@@ -746,6 +748,25 @@ TEST(import_profile_in_prompt_and_check) {
     REQUIRE(rows.size() == 2u);
     CHECK_EQ(rows[0].dir, std::string("expense")); // FakeLlm без минуса вернул income
     CHECK_EQ(rows[1].dir, std::string("income"));
+}
+
+TEST(import_cleans_watermark_keeps_line_numbers) {
+    const std::string head = "[signature]\nАО «Банк»\n";
+    auto clean = stmt::parse_profile("# version: b-1\nid: clean\nname: A\n" + head + "[clean]\ndrop_max_chars: 4\n");
+    auto plain = stmt::parse_profile("# version: b-1\nid: plain\nname: B\n" + head);
+    const std::string text = "АО «Банк»\r\n i s\noff\n\n12.09.2026 KOFE -200,00\n t .";
+    World w({clean});
+    auto id = w.create_ok("u1", text);
+    CHECK_EQ(w.imp(id).source_text, std::string("АО «Банк»\n\n\n\n12.09.2026 KOFE -200,00\n\n"));
+    w.drain();
+    CHECK_EQ(w.llm.last_text, std::string("1| АО «Банк»\n5| 12.09.2026 KOFE -200,00\n"));
+    CHECK(w.repo.rows(id)[0].lines == std::vector<int>{5});
+
+    World p({plain});
+    auto pid = p.create_ok("u1", text);
+    CHECK_EQ(p.imp(pid).source_text, text);
+    p.drain();
+    CHECK(p.llm.last_text.find("3| off\n4| \n") != std::string::npos);
 }
 
 TEST(import_csv_by_columns_without_llm) {

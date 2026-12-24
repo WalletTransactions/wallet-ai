@@ -34,6 +34,15 @@ bool split_key(const std::string& line, std::string& key, std::string& value) {
     return !key.empty();
 }
 
+// Целое 1–99: больше для окна и длины обрывка — опечатка.
+int parse_count(const std::string& key, const std::string& value) {
+    bool digits = !value.empty() && value.size() <= 2 &&
+                  std::all_of(value.begin(), value.end(), [](char c) { return c >= '0' && c <= '9'; });
+    int n = digits ? std::stoi(value) : 0;
+    if (n == 0) throw std::runtime_error(key + " — целое от 1 до 99: " + value);
+    return n;
+}
+
 // Номера строк примера — как в середине выписки, а не с 1: на прогоне ТБанка
 // модель уже путала номер из «N|» с порядковым номером строки во фрагменте.
 std::string render_example(const Example& e, int first_line) {
@@ -82,7 +91,7 @@ Profile parse_profile(const std::string& content) {
         if (line.size() > 2 && line.front() == '[' && line.back() == ']') {
             section = line.substr(1, line.size() - 2);
             if (section != "signature" && section != "hints" && section != "examples" && section != "check" &&
-                section != "columns" && section != "types") {
+                section != "columns" && section != "types" && section != "clean") {
                 throw std::runtime_error("неизвестная секция [" + section + "]");
             }
             continue;
@@ -127,7 +136,14 @@ Profile parse_profile(const std::string& content) {
             else if (key == "date_formats") p.check.date_formats = split_list(value);
             else if (key == "expense_word") p.check.expense_word = value;
             else if (key == "transfer_words") p.check.transfer_words = split_list(value);
+            else if (key == "row_window") p.check.row_window = parse_count(key, value);
             else throw std::runtime_error("неизвестный ключ [check] " + key);
+        } else if (section == "clean") {
+            if (line.empty()) continue;
+            if (!split_key(line, key, value)) throw std::runtime_error("ожидалось «ключ: значение»: " + line);
+            if (key == "drop_short_without") p.clean.keep = value;
+            else if (key == "drop_max_chars") p.clean.max_chars = parse_count(key, value);
+            else throw std::runtime_error("неизвестный ключ [clean] " + key);
         } else if (section == "columns") {
             if (line.empty()) continue;
             if (!split_key(line, key, value)) throw std::runtime_error("ожидалось «ключ: значение»: " + line);
@@ -161,6 +177,7 @@ Profile parse_profile(const std::string& content) {
         }
     }
     if (!p.types.empty() && p.columns.type.empty()) throw std::runtime_error("[types] без колонки type");
+    if (!p.clean.keep.empty() && p.clean.max_chars == 0) throw std::runtime_error("в [clean] нужен drop_max_chars");
     if (p.version.empty()) throw std::runtime_error("нет строки \"# version: ...\"");
     if (p.id.empty() || p.name.empty()) throw std::runtime_error("нужны id и name");
     if (p.signature.empty()) throw std::runtime_error("пустая секция [signature]");
@@ -168,6 +185,29 @@ Profile parse_profile(const std::string& content) {
     if (p.examples.size() > 3) throw std::runtime_error("больше 3 примеров");
     p.hints = trim(p.hints);
     return p;
+}
+
+void clean_lines(std::vector<std::string>& lines, const CleanRules& rules) {
+    if (rules.max_chars <= 0) return;
+    // Символы UTF-8 строки, без пробелов.
+    auto symbols = [](const std::string& s) {
+        std::vector<std::string> out;
+        for (char c : normalize_spaces(s)) {
+            if ((static_cast<unsigned char>(c) & 0xC0) == 0x80 && !out.empty()) out.back().push_back(c);
+            else if (c != ' ') out.emplace_back(1, c);
+        }
+        return out;
+    };
+    const auto keep = symbols(rules.keep);
+    for (auto& line : lines) {
+        if (has_digit(line)) continue;
+        auto chars = symbols(line);
+        if (chars.size() > static_cast<std::size_t>(rules.max_chars)) continue;
+        bool kept = std::any_of(chars.begin(), chars.end(), [&](const std::string& c) {
+            return std::find(keep.begin(), keep.end(), c) != keep.end();
+        });
+        if (!kept) line.clear();
+    }
 }
 
 std::vector<Profile> load_profiles(const std::string& dir) {

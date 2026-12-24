@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <map>
 #include <regex>
 
 #include "statement/textutil.hpp"
@@ -425,7 +426,9 @@ std::optional<Verified> verify_row(const Candidate& c, const VerifyContext& ctx)
             auto d = dates_in_line(text[n - 1], ctx.rules.date_formats);
             hits.insert(hits.end(), d.begin(), d.end());
         }
-        bool header_found = false;
+        // С row_window дату ищет verify_rows: одинокая дата порванной строки
+        // таблицы — не заголовок группы.
+        bool header_found = ctx.rules.row_window > 0;
         for (int n = v.lines.front() - 1; n >= ctx.chunk_first && !header_found; --n) {
             if (is_date_header(text[n - 1])) {
                 auto d = dates_in_line(text[n - 1]);
@@ -455,6 +458,162 @@ std::optional<Verified> verify_row(const Candidate& c, const VerifyContext& ctx)
         if (v.check.empty()) v.check = "currency_mismatch";
     }
     return v;
+}
+
+namespace {
+
+bool blank_line(const std::string& line) { return trim(normalize_spaces(line)).empty(); }
+
+// Где искать сумму: промежуток между крайними lines, затем до row_window
+// непустых строк с каждой стороны — по близости, при равенстве ниже.
+std::vector<int> nearby_lines(const std::vector<int>& own, const VerifyContext& ctx) {
+    const auto& text = *ctx.lines;
+    int first = std::max(ctx.chunk_first, 1);
+    int last = std::min(ctx.chunk_last, static_cast<int>(text.size()));
+    std::vector<int> out;
+    for (int n = own.front() + 1; n < own.back(); ++n) {
+        if (!blank_line(text[n - 1]) && std::find(own.begin(), own.end(), n) == own.end()) out.push_back(n);
+    }
+    std::vector<int> above;
+    std::vector<int> below;
+    auto window = static_cast<std::size_t>(ctx.rules.row_window);
+    for (int n = own.front() - 1; n >= first && above.size() < window; --n) {
+        if (!blank_line(text[n - 1])) above.push_back(n);
+    }
+    for (int n = own.back() + 1; n <= last && below.size() < window; ++n) {
+        if (!blank_line(text[n - 1])) below.push_back(n);
+    }
+    for (std::size_t i = 0; i < std::max(above.size(), below.size()); ++i) {
+        if (i < below.size()) out.push_back(below[i]);
+        if (i < above.size()) out.push_back(above[i]);
+    }
+    return out;
+}
+
+// Строки с датой без суммы, стоящие подряд над строкой amount_line (сверху
+// вниз). Обычно одна; две подряд — таблица порвана, и ниже две суммы по порядку.
+// Строка с датой и суммой — целая другая операция: выше неё не смотрим. low —
+// первая из lines: окно считается от неё.
+std::vector<int> dates_above(int amount_line, int low, const VerifyContext& ctx) {
+    const auto& text = *ctx.lines;
+    std::vector<int> out;
+    int left = ctx.rules.row_window;
+    for (int n = amount_line - 1; n >= std::max(ctx.chunk_first, 1); --n) {
+        const auto& line = text[n - 1];
+        if (blank_line(line)) continue;
+        if (n < low && left-- <= 0) break;
+        bool dated = !dates_in_line(line, ctx.rules.date_formats).empty();
+        if (dated && money_line(line)) break;
+        if (dated) out.insert(out.begin(), n);
+        else if (!out.empty()) break;
+    }
+    return out;
+}
+
+bool has_amount(const std::string& line, long long cents) {
+    for (const auto& a : amounts_in_line(line)) {
+        if (a.cents == cents) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+std::vector<std::optional<Verified>> verify_rows(const std::vector<Candidate>& rows, const VerifyContext& ctx) {
+    std::vector<std::optional<Verified>> out;
+    for (const auto& c : rows) out.push_back(verify_row(c, ctx));
+    if (ctx.rules.row_window <= 0) return out;
+
+    const auto& text = *ctx.lines;
+    std::set<int> taken; // строки текста с суммой уже подтверждённой операции
+    auto take = [&](const Verified& v) {
+        auto cents = parse_amount(v.amount);
+        for (int n : v.lines) {
+            if (cents && has_amount(text[n - 1], *cents)) taken.insert(n);
+        }
+    };
+    for (const auto& v : out) {
+        if (v && v->check != "amount_not_in_text") take(*v);
+    }
+    // Модель повторила операцию — тот же итог, а не поиск второй суммы.
+    auto repeated = [&](std::size_t i) {
+        std::size_t j = 0;
+        while (j < i && !(rows[j].lines == rows[i].lines && rows[j].amount == rows[i].amount &&
+                          rows[j].date == rows[i].date)) {
+            ++j;
+        }
+        return j;
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (!out[i] || out[i]->check != "amount_not_in_text" || repeated(i) < i) continue;
+        Candidate c = rows[i];
+        c.lines = out[i]->lines;
+        auto cents = parse_amount(c.amount);
+        if (!cents) continue;
+        for (int n : nearby_lines(c.lines, ctx)) {
+            if (taken.count(n) != 0 || !has_amount(text[n - 1], *cents)) continue;
+            c.lines.push_back(n);
+            out[i] = verify_row(c, ctx);
+            take(*out[i]);
+            break;
+        }
+    }
+
+    // Дата — по раскладке, а не «есть где-то рядом»: так подтвердилась бы и дата
+    // соседа. Она либо в строке суммы, либо в ближайшей строке с датой выше; под
+    // несколькими датами подряд k-я сумма — с k-й датой.
+    struct Op {
+        int line;          // строка его суммы
+        std::size_t order; // которая по счёту сумма под датами
+        std::size_t row;
+    };
+    auto dated = [&](int n) { return !dates_in_line(text[n - 1], ctx.rules.date_formats).empty(); };
+    auto recheck = [&](std::size_t i, int from, int to, const std::vector<int>& dates, int date_line) {
+        Candidate c = rows[i];
+        c.lines = {date_line};
+        for (int n : out[i]->lines) {
+            // Чужие строки, названные моделью заодно, отбрасываем.
+            if (n >= from && n <= to && std::find(dates.begin(), dates.end(), n) == dates.end()) c.lines.push_back(n);
+        }
+        out[i] = verify_row(c, ctx);
+    };
+    std::map<std::vector<int>, std::vector<Op>> under; // даты подряд → операции под ними
+    std::vector<int> last_line(rows.size(), 0);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (!out[i] || out[i]->check == "amount_not_in_text" || repeated(i) < i) continue;
+        auto cents = parse_amount(out[i]->amount);
+        int line = 0;
+        for (int n : out[i]->lines) {
+            if (!cents || !has_amount(text[n - 1], *cents)) continue;
+            if (line == 0) line = n;
+            last_line[i] = n;
+        }
+        if (line == 0) continue;
+        if (dated(line)) {
+            recheck(i, line, last_line[i], {}, line);
+            continue;
+        }
+        auto dates = dates_above(line, out[i]->lines.front(), ctx);
+        if (dates.empty()) continue;
+        std::vector<long long> before; // разные суммы между датами и этой: модель могла пропустить операцию
+        for (int n = dates.back() + 1; n < line; ++n) {
+            if (!money_line(text[n - 1])) continue;
+            long long first = amounts_in_line(text[n - 1]).front().cents;
+            if (first != *cents && std::find(before.begin(), before.end(), first) == before.end()) before.push_back(first);
+        }
+        under[dates].push_back({line, before.size(), i});
+    }
+    for (auto& [dates, ops] : under) {
+        std::sort(ops.begin(), ops.end(), [](const Op& a, const Op& b) { return a.line < b.line; });
+        for (std::size_t k = 0; k < ops.size(); ++k) {
+            std::size_t n = std::min(std::max(k, ops[k].order), dates.size() - 1);
+            recheck(ops[k].row, dates.front(), last_line[ops[k].row], dates, dates[n]);
+        }
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (repeated(i) < i) out[i] = out[repeated(i)];
+    }
+    return out;
 }
 
 std::vector<int> uncovered_lines(const std::vector<std::string>& lines, int first, int last,

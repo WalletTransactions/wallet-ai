@@ -304,13 +304,14 @@ parse_expense::Outcome Runner::extract(const jobs::Job& job) {
         if (w.uuid == imp->wallet_uuid) currency = w.iso_code;
     }
     std::string profile = service_.profile_prompt_for(*imp);
+    bool skip_blank = service_.cleans_text(*imp);
     std::string period = imp->period_from.empty() ? "" : imp->period_from + " — " + imp->period_to;
 
     auto started = std::chrono::steady_clock::now();
     int tokens = 0;
     auto call = [&](int first, int last, const std::string& date_context) {
         llm::RowsRequest req;
-        req.numbered_text = stmt::numbered_text(lines, first, last);
+        req.numbered_text = stmt::numbered_text(lines, first, last, skip_blank);
         req.date_context = date_context;
         req.today = today;
         req.period = period;
@@ -369,9 +370,9 @@ parse_expense::Outcome Runner::extract(const jobs::Job& job) {
     ctx.rules = service_.check_rules_for(*imp);
     std::vector<stmt::RowRec> rows;
     std::set<std::vector<int>> seen;
-    for (const auto& g : got) {
-        stmt::Candidate c{g.lines, g.date, g.amount, g.dir, g.currency, g.description};
-        auto v = stmt::verify_row(c, ctx);
+    std::vector<stmt::Candidate> candidates;
+    for (const auto& g : got) candidates.push_back({g.lines, g.date, g.amount, g.dir, g.currency, g.description});
+    for (const auto& v : stmt::verify_rows(candidates, ctx)) {
         if (!v || !seen.insert(v->lines).second) continue;
         stmt::RowRec r;
         r.id = uuidgen::v4();
