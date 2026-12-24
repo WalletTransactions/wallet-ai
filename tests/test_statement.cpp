@@ -126,6 +126,32 @@ TEST(amounts_and_dates_in_line) {
     CHECK_EQ(p.to, std::string("2026-09-30"));
 }
 
+TEST(statement_line_length_clamp) {
+    // Короткая строка не меняется.
+    CHECK_EQ(clamp_line("12.09 KOFE -200,00"), std::string("12.09 KOFE -200,00"));
+    // Длинная — обрезается до предела.
+    CHECK(clamp_line(std::string(100000, '9')).size() <= kMaxStmtLineChars);
+    // Граница кодовой точки UTF-8 не разрывается при обрезке.
+    std::string many_e;
+    for (int i = 0; i < 5000; ++i) many_e += "ё"; // 2 байта на символ
+    std::string clamped = clamp_line(many_e);
+    CHECK(clamped.size() <= kMaxStmtLineChars);
+    CHECK(valid_utf8(clamped));
+
+    // CWE-674 (issue #38): regex-функции не падают на гигантской строке. До
+    // фикса std::regex уводил стек в переполнение примерно с 34 КБ символов.
+    std::string huge;
+    for (int i = 0; i < 50000; ++i) huge += "9 "; // 100 КБ, числа по одной цифре
+    std::string attack = "12.09.2026 " + huge + "итого";
+    (void)amounts_in_line(attack);
+    (void)dates_in_line(attack);
+    (void)money_line(attack);
+    (void)is_date_header(attack);
+    (void)is_total_line(attack, {});
+    (void)starts_with_date(attack);
+    CHECK(true); // дошли сюда без краха — клампинг перед regex сработал
+}
+
 TEST(verify_amount_and_date) {
     std::vector<std::string> lines = {"Выписка", "12.09 YANDEX*GO MOSCOW -450,00", "12.09 KOFE 1 290,00"};
     auto ctx = ctx_for(lines);

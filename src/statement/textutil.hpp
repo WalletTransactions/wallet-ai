@@ -26,6 +26,15 @@ std::string trim(const std::string& s);
 // Строки текста без \r; последняя пустая строка после \n не добавляется.
 std::vector<std::string> split_lines(const std::string& text);
 
+// Предел длины строки выписки перед любым std::regex: рекурсивный автомат
+// libstdc++ переполняет стек на гигантской строке (CWE-674, issue #38).
+// Реальные строки выписок — десятки-сотни символов, 4096 байт с запасом.
+constexpr std::size_t kMaxStmtLineChars = 4096;
+
+// Обрезает строку до kMaxStmtLineChars байт по границе кодовой точки UTF-8.
+// Применяется на входе каждой функции, запускающей regex по строке.
+std::string clamp_line(const std::string& line);
+
 bool has_digit(const std::string& s);
 
 // Число кодовых точек UTF-8 (лимиты в символах, а не байтах).
