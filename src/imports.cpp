@@ -784,6 +784,96 @@ Reply Service::delete_profile(const User& u, const std::string& id) {
     return {204, nullptr};
 }
 
+namespace {
+
+constexpr int kRulesPage = 100;
+constexpr int kRulesPageMax = 500;
+constexpr std::size_t kRulePatternMax = 200; // байт
+
+json rule_json(const stmt::RuleRec& r) {
+    return {{"id", r.id},
+            {"pattern", r.pattern},
+            {"category_uuid", r.category_uuid},
+            {"updated_at", iso_time(r.updated_us / 1000000)}};
+}
+
+bool digits(const std::string& s, std::size_t max) {
+    return !s.empty() && s.size() <= max && s.find_first_not_of("0123456789") == std::string::npos;
+}
+
+// «<микросекунды>_<uuid>»; клиент возвращает его как есть.
+std::optional<stmt::RuleCursor> parse_cursor(const std::string& s) {
+    auto sep = s.find('_');
+    if (sep == std::string::npos || !digits(s.substr(0, sep), 17)) return std::nullopt;
+    std::string id = s.substr(sep + 1);
+    if (id.size() != 36) return std::nullopt;
+    for (std::size_t i = 0; i < id.size(); ++i) {
+        bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? id[i] != '-' : std::isxdigit(static_cast<unsigned char>(id[i])) == 0) return std::nullopt;
+    }
+    return stmt::RuleCursor{std::stoll(s.substr(0, sep)), id};
+}
+
+} // namespace
+
+Reply Service::merchant_rules(const User& u, const std::string& q, const std::string& limit,
+                              const std::string& cursor) {
+    int n = kRulesPage;
+    if (!limit.empty()) {
+        if (!digits(limit, 6) || std::stoi(limit) == 0) return error(400, "bad_limit");
+        n = std::min(std::stoi(limit), kRulesPageMax);
+    }
+    std::optional<stmt::RuleCursor> after;
+    if (!cursor.empty() && !(after = parse_cursor(cursor))) return error(400, "bad_cursor");
+    // На одно больше страницы — есть ли следующая.
+    auto rules = repo_.list_rules(u.user_id, stmt::upper(stmt::trim(q)), n + 1, after);
+    json next = nullptr;
+    if (static_cast<int>(rules.size()) > n) {
+        rules.resize(static_cast<std::size_t>(n));
+        next = std::to_string(rules.back().updated_us) + "_" + rules.back().id;
+    }
+    json out = json::array();
+    for (const auto& r : rules) out.push_back(rule_json(r));
+    return {200, {{"rules", out}, {"next_cursor", next}}};
+}
+
+std::optional<Reply> Service::rule_category(const User& u, const json& body, std::string& out) {
+    if (!body.is_object() || !body.contains("category_uuid") || !body["category_uuid"].is_string()) {
+        return error(400, "unknown_category");
+    }
+    auto accounts = reports_.get("/api/reports/accounts", u.token);
+    if (accounts.status == 401 || accounts.status == 403) return error(401, "wallet-report не принял токен");
+    if (accounts.status != 200) return error(502, "wallet-report недоступен");
+    out = body["category_uuid"].get<std::string>();
+    if (!known_category(accounts.body, out)) return error(400, "unknown_category");
+    return std::nullopt;
+}
+
+Reply Service::create_rule(const User& u, const json& body) {
+    if (!body.is_object() || !body.contains("pattern") || !body["pattern"].is_string()) {
+        return error(400, "bad_pattern");
+    }
+    std::string pattern = stmt::pattern_of(body["pattern"].get<std::string>());
+    if (pattern.empty() || pattern.size() > kRulePatternMax) return error(400, "bad_pattern");
+    std::string category;
+    if (auto bad = rule_category(u, body, category)) return *bad;
+    auto [rule, created] = repo_.put_rule(u.user_id, pattern, category);
+    return {created ? 201 : 200, rule_json(rule)};
+}
+
+Reply Service::patch_rule(const User& u, const std::string& id, const json& body) {
+    std::string category;
+    if (auto bad = rule_category(u, body, category)) return *bad;
+    auto rule = repo_.set_rule_category(id, u.user_id, category);
+    if (!rule) return error(404, "правила нет");
+    return {200, rule_json(*rule)};
+}
+
+Reply Service::delete_rule(const User& u, const std::string& id) {
+    if (!repo_.delete_rule(id, u.user_id)) return error(404, "правила нет");
+    return {204, nullptr};
+}
+
 std::string Service::profile_prompt_for(const stmt::ImportRec& imp) {
     if (imp.profile_id.empty()) return {};
     const stmt::Profile* builtin = stmt::find_profile(profiles_, imp.profile_id);

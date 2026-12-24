@@ -641,6 +641,100 @@ paths:
           description: Нет или чужой
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
 
+  /api/ai/merchant-rules:
+    get:
+      operationId: listMerchantRules
+      summary: Правила «продавец → категория», новые правки первыми
+      tags: [imports]
+      parameters:
+        - {in: query, name: q, schema: {type: string}, description: Подстрока `pattern` без учёта регистра}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, default: 100}, description: Больше 500 — 500}
+        - {in: query, name: cursor, schema: {type: string}, description: "`next_cursor` прошлой страницы как есть"}
+      responses:
+        "200":
+          description: Страница правил
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rules, next_cursor]
+                properties:
+                  rules: {type: array, items: {$ref: "#/components/schemas/MerchantRule"}}
+                  next_cursor: {type: [string, "null"], description: null — страница последняя}
+        "400":
+          description: "`bad_limit`, `bad_cursor`"
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    post:
+      operationId: createMerchantRule
+      summary: Создать правило или заменить категорию существующего
+      description: |
+        `pattern` нормализуется как описание строки выписки: `Voli41`,
+        `WWW.VOLI.ME` и `VOLI` — одно правило. Готовые импорты не
+        пересчитываются.
+      tags: [imports]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pattern, category_uuid]
+              properties:
+                pattern: {type: string, example: Voli41}
+                category_uuid: {type: string, format: uuid}
+      responses:
+        "201":
+          description: Создано
+          content: {application/json: {schema: {$ref: "#/components/schemas/MerchantRule"}}}
+        "200":
+          description: Правило этого продавца уже было, категория заменена
+          content: {application/json: {schema: {$ref: "#/components/schemas/MerchantRule"}}}
+        "400":
+          description: "`bad_pattern` (пусто после нормализации или длиннее 200 байт), `unknown_category`"
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "502":
+          description: Справочник категорий (wallet-report) недоступен
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
+  /api/ai/merchant-rules/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    patch:
+      operationId: updateMerchantRule
+      summary: Сменить категорию правила
+      tags: [imports]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [category_uuid]
+              properties:
+                category_uuid: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Правило после правки
+          content: {application/json: {schema: {$ref: "#/components/schemas/MerchantRule"}}}
+        "400":
+          description: "`unknown_category`"
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "404":
+          description: Нет или чужое
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "502":
+          description: Справочник категорий (wallet-report) недоступен
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    delete:
+      operationId: deleteMerchantRule
+      summary: Удалить правило
+      tags: [imports]
+      responses:
+        "204": {description: Удалено}
+        "404":
+          description: Нет или чужое
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
   /docs:
     get:
       operationId: docs
@@ -726,6 +820,15 @@ components:
       name: session
 
   schemas:
+    MerchantRule:
+      type: object
+      required: [id, pattern, category_uuid, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        pattern: {type: string, example: VOLI}
+        category_uuid: {type: string, format: uuid, description: Категория могла быть удалена позже — тогда правило не применяется}
+        updated_at: {type: string, format: date-time}
+
     Error:
       type: object
       properties:

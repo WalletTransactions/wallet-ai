@@ -8,6 +8,7 @@
 //   POST   /api/ai/imports/{id}/rows       — строка из «не разобрано»
 //   POST   /api/ai/imports/{id}/committed  — отметить записанное
 //   GET/PATCH/DELETE /api/ai/statement-profiles[/{id}] — профили формата
+//   GET/POST/PATCH/DELETE /api/ai/merchant-rules[/{id}] — правила продавцов
 //
 // Service — логика ручек (тестируется без HTTP и Postgres, tests/mem_repo.hpp),
 // Runner — планировщик фоновых заданий extract_rows/classify_rows (D5).
@@ -101,6 +102,12 @@ public:
     Reply patch_profile(const User& u, const std::string& id, const nlohmann::json& body);
     Reply delete_profile(const User& u, const std::string& id);
 
+    // Правила продавцов (merchant-rules). q, limit и cursor — из строки запроса, пусто — нет.
+    Reply merchant_rules(const User& u, const std::string& q, const std::string& limit, const std::string& cursor);
+    Reply create_rule(const User& u, const nlohmann::json& body);
+    Reply patch_rule(const User& u, const std::string& id, const nlohmann::json& body);
+    Reply delete_rule(const User& u, const std::string& id);
+
     // Для планировщика: часть промпта профиля и параметры проверки импорта.
     std::string profile_prompt_for(const stmt::ImportRec& imp);
     stmt::CheckRules check_rules_for(const stmt::ImportRec& imp) const;
@@ -114,6 +121,8 @@ public:
     stmt::Epoch now() const { return now_(); }
 
 private:
+    // category_uuid из тела, проверенный по справочнику пользователя; ответ — ошибка.
+    std::optional<Reply> rule_category(const User& u, const nlohmann::json& body, std::string& out);
     nlohmann::json view(const stmt::ImportRec& imp, const std::vector<stmt::RowRec>* rows, bool reconciled);
     nlohmann::json profile_json(const stmt::ImportRec& imp);
     bool fetch_ops(const User& u, const stmt::ImportRec& imp, const std::vector<stmt::RowRec>& rows,
