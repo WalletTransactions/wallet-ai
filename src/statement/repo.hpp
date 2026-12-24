@@ -128,6 +128,9 @@ public:
     virtual std::map<std::string, std::string> rules(const std::string& user_id) = 0;
     virtual void upsert_rule(const std::string& user_id, const std::string& pattern,
                              const std::string& category_uuid) = 0;
+    // Пересчёт сохранённых pattern через rule_pattern; на один новый pattern
+    // остаётся самое свежее правило. Возвращает число изменённых, повтор — 0.
+    virtual int renormalize_rules() = 0;
 
     virtual std::set<std::string> imported(const std::string& user_id, const std::vector<std::string>& fingerprints) = 0;
     virtual void add_imported(const std::string& user_id, const std::vector<std::string>& fingerprints) = 0;

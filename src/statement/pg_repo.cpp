@@ -4,6 +4,7 @@
 #include <sstream>
 
 #include "db.hpp"
+#include "statement/pattern.hpp"
 #include "statement/repo.hpp"
 #include "util/uuid.hpp"
 
@@ -325,6 +326,27 @@ public:
                 "ON CONFLICT (user_id, pattern) DO UPDATE SET category_uuid = EXCLUDED.category_uuid, "
                 "updated_at = now()",
                 {user_id, pattern, category});
+    }
+
+    int renormalize_rules() override {
+        auto c = pool_.acquire();
+        auto tx = c->begin_transaction();
+        auto res = tx.exec("SELECT user_id, pattern FROM merchant_rule WHERE strpos(pattern, '.') > 0 FOR UPDATE");
+        int changed = 0;
+        for (const auto& r : res.rows) {
+            std::string pattern = rule_pattern(r.fields[1]);
+            if (pattern == r.fields[1]) continue;
+            tx.exec("INSERT INTO merchant_rule AS m (user_id, pattern, category_uuid, updated_at) "
+                    "SELECT user_id, $3, category_uuid, updated_at FROM merchant_rule "
+                    "WHERE user_id = $1 AND pattern = $2 "
+                    "ON CONFLICT (user_id, pattern) DO UPDATE SET category_uuid = EXCLUDED.category_uuid, "
+                    "updated_at = EXCLUDED.updated_at WHERE m.updated_at < EXCLUDED.updated_at",
+                    {r.fields[0], r.fields[1], pattern});
+            tx.exec("DELETE FROM merchant_rule WHERE user_id = $1 AND pattern = $2", {r.fields[0], r.fields[1]});
+            ++changed;
+        }
+        tx.commit();
+        return changed;
     }
 
     std::set<std::string> imported(const std::string& user_id, const std::vector<std::string>& fps) override {

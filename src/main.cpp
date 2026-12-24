@@ -153,6 +153,15 @@ void setup_imports(AppState& state, const std::string& prompt_dir, const std::st
             }
         }
         state.repo = stmt::make_pg_repo(*state.db);
+        try {
+            int changed = state.repo->renormalize_rules();
+            if (changed > 0) {
+                applog::info("правила продавцов пересчитаны", {{"event", "rules_renormalized"}, {"changed", changed}});
+            }
+        } catch (const std::exception& e) { // правила старого вида просто не найдутся; повтор — при следующем старте
+            applog::warn("правила продавцов не пересчитаны", {{"event", "rules_renormalize_failed"},
+                                                               {"error", e.what()}});
+        }
         state.settings_repo = providers::make_pg_settings_repo(*state.db);
         state.import_service = std::make_unique<imports::Service>(
             *state.repo, *state.reports, std::move(profiles), cfg,

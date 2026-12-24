@@ -260,7 +260,7 @@ TEST(pattern_and_fingerprint) {
     CHECK_EQ(pattern_of("Card 7751 : AROMA 7 KASA 1,KOTOR,MNE"), std::string("AROMA"));
     CHECK_EQ(pattern_of("Card 1111 : MARKETA41,NOVIGRAD,MNE"), pattern_of("Card 1111 : MARKETA10,NOVIGRAD,MNE"));
     CHECK_EQ(pattern_of("Card 1111 : MARKETA41,NOVIGRAD,MNE"), std::string("MARKETA"));
-    CHECK_EQ(pattern_of("Card 1111 : Temu.com,Dublin 4,IRL"), std::string("TEMU.COM"));
+    CHECK_EQ(pattern_of("Card 1111 : Temu.com,Dublin 4,IRL"), std::string("TEMU"));
     CHECK_EQ(pattern_of("Card 1111 : DOBRA KUPOVINA KASA,STARIGRAD,MNE"), std::string("DOBRA KUPOVINA KASA"));
     CHECK_EQ(pattern_of("Card 1111 : APOTEKA ZDRAVLJE 2,NOVIGRAD,MNE"), std::string("APOTEKA ZDRAVLJE"));
     // Название с приклеенным номером остаётся, номер карты и договора — нет.
@@ -268,6 +268,23 @@ TEST(pattern_and_fingerprint) {
     CHECK_EQ(pattern_of("Внутренний перевод на договор 5107173931"), std::string("ВНУТРЕННИЙ ПЕРЕВОД НА ДОГОВОР"));
     CHECK_EQ(pattern_of("Перевод себе 3841"), std::string("ПЕРЕВОД СЕБЕ"));
     CHECK_EQ(pattern_of("TID12345 SHOP"), std::string("SHOP"));
+
+    // Домен сети: одно правило на «VOLI41» и «WWW.VOLI.ME».
+    CHECK_EQ(pattern_of("WWW.VOLI.ME"), std::string("VOLI"));
+    CHECK_EQ(pattern_of("VOLI41"), std::string("VOLI"));
+    CHECK_EQ(pattern_of("PLACANJE.EPCG.CO"), std::string("PLACANJE.EPCG"));
+    CHECK_EQ(pattern_of("www.Amazon.com DUBLIN IRL"), std::string("AMAZON"));
+    CHECK_EQ(pattern_of("SHOP.CO.ME"), std::string("SHOP"));
+    CHECK_EQ(pattern_of("ОЗОН.RU"), std::string("ОЗОН"));
+    // Точка в названии — не домен.
+    CHECK_EQ(pattern_of("DR.MAX"), std::string("DR.MAX"));
+    CHECK_EQ(pattern_of("YANDEX.EDA"), std::string("YANDEX.EDA"));
+    CHECK_EQ(pattern_of("STUDIO 54.ME"), std::string("STUDIO 54.ME"));
+    CHECK_EQ(pattern_of("WWW."), std::string("WWW."));
+    CHECK_EQ(legacy_pattern("WWW.VOLI.ME"), std::string("WWW.VOLI.ME"));
+    for (const char* p : {"WWW.VOLI.ME", "SHOP.CO.ME", "PLACANJE.EPCG.CO", "WWW.WWW.COM.ME", "DR.MAX"}) {
+        CHECK_EQ(rule_pattern(rule_pattern(p)), rule_pattern(p));
+    }
 
     auto a = fingerprint("w", "2026-09-12", "200.00", "expense", "KOFE", 0);
     CHECK_EQ(a, fingerprint("w", "2026-09-12", "200.00", "expense", "KOFE", 0)); // та же выписка — тот же

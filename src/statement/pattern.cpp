@@ -86,9 +86,48 @@ std::string strip_card_and_place(std::string s) {
     return s;
 }
 
+// Окончания, которые точно домен. Любые 2–3 буквы нельзя: «DR.MAX» стал бы
+// «DR», а «YANDEX.EDA» и «YANDEX.GO» — одним продавцом. Нет в списке — правило
+// просто останется отдельным.
+const char* const kDomainEndings[] = {"COM", "NET", "ORG", "INFO", "BIZ", "SHOP", "STORE", "ONLINE", "APP", "IO",
+                                      "ME",  "CO",  "RU",  "SU",   "RS",  "HR",   "BA",    "MK",     "AL",  "SI",
+                                      "BG",  "RO",  "HU",  "GR",   "TR",  "CY",   "EU",    "DE",     "AT",  "CH",
+                                      "FR",  "IT",  "ES",  "PT",   "NL",  "BE",   "IE",    "UK",     "PL",  "CZ",
+                                      "SK",  "UA",  "BY",  "KZ",   "GE",  "AM",   "UZ",    "KG",     "AE",  "US"};
+
+bool domain_ending(const std::string& t) {
+    return std::any_of(std::begin(kDomainEndings), std::end(kDomainEndings), [&](const char* e) { return t == e; });
+}
+
+// «WWW.VOLI.ME» → «VOLI», «SHOP.CO.ME» → «SHOP». До упора: повторный вызов
+// ничего не меняет, на этом держится пересчёт правил при каждом старте.
+std::string strip_domain(std::string t) {
+    while (t.size() > 4 && t.rfind("WWW.", 0) == 0) t = t.substr(4);
+    for (;;) {
+        auto dot = t.rfind('.');
+        if (dot == std::string::npos || dot == 0 || !domain_ending(t.substr(dot + 1))) return t;
+        auto before = static_cast<unsigned char>(t[dot - 1]);
+        if (!((before >= 'A' && before <= 'Z') || before >= 0x80)) return t; // только после буквы
+        t.resize(dot);
+    }
+}
+
 } // namespace
 
-std::string pattern_of(const std::string& description) {
+std::string rule_pattern(const std::string& legacy) {
+    std::istringstream in(legacy);
+    std::string out;
+    std::string t;
+    while (in >> t) {
+        if (!out.empty()) out += ' ';
+        out += strip_domain(t);
+    }
+    return out;
+}
+
+std::string pattern_of(const std::string& description) { return rule_pattern(legacy_pattern(description)); }
+
+std::string legacy_pattern(const std::string& description) {
     std::istringstream in(strip_card_and_place(upper(normalize_spaces(description))));
     std::vector<std::string> tokens;
     std::string t;

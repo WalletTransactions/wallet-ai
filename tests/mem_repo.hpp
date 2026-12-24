@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include "statement/pattern.hpp"
 #include "statement/repo.hpp"
 #include "util/uuid.hpp"
 
@@ -13,6 +14,8 @@ public:
     std::map<std::string, std::vector<stmt::ChunkRec>> chunk_map;
     std::map<std::string, std::vector<stmt::RowRec>> row_map;
     std::map<std::pair<std::string, std::string>, std::string> rule_map;
+    std::map<std::pair<std::string, std::string>, int> rule_time; // вместо updated_at
+    int rule_clock = 0;
     std::set<std::pair<std::string, std::string>> imported_set;
     std::map<std::string, stmt::UserProfileRec> profile_map;
     std::map<std::string, std::vector<stmt::ExampleRec>> example_map; // новые первыми
@@ -102,6 +105,22 @@ public:
     }
     void upsert_rule(const std::string& user_id, const std::string& pattern, const std::string& category) override {
         rule_map[{user_id, pattern}] = category;
+        rule_time[{user_id, pattern}] = ++rule_clock;
+    }
+    int renormalize_rules() override {
+        int changed = 0;
+        for (const auto& [key, category] : std::map(rule_map)) {
+            std::pair<std::string, std::string> to{key.first, stmt::rule_pattern(key.second)};
+            if (to == key) continue;
+            if (rule_map.count(to) == 0 || rule_time[to] < rule_time[key]) {
+                rule_map[to] = category;
+                rule_time[to] = rule_time[key];
+            }
+            rule_map.erase(key);
+            rule_time.erase(key);
+            ++changed;
+        }
+        return changed;
     }
     std::set<std::string> imported(const std::string& user_id, const std::vector<std::string>& fps) override {
         std::set<std::string> out;

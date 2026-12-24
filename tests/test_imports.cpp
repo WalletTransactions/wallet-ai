@@ -408,6 +408,51 @@ TEST(import_delete_cancels_and_ttl) {
     CHECK_EQ(w.repo.imported_set.size(), 2u);
 }
 
+TEST(import_domain_shares_rule_and_keeps_fingerprint) {
+    World w;
+    w.repo.upsert_rule("u1", "VOLI", kCafe);
+    std::string id = w.create_ok("u1", "Выписка\n12.09.2026 VOLI41 -10,00\n13.09.2026 WWW.VOLI.ME -20,00\n");
+    w.drain();
+    auto rows = w.repo.rows(id);
+    REQUIRE(rows.size() == 2u);
+    for (const auto& r : rows) {
+        CHECK_EQ(r.pattern, std::string("VOLI"));
+        CHECK_EQ(r.category_source, std::string("rule"));
+        CHECK_EQ(r.category_uuid, std::string(kCafe));
+        // Отпечаток — как до смены нормализации: с доменом.
+        std::string legacy = r.date == "2026-09-13" ? "WWW.VOLI.ME" : "VOLI";
+        CHECK_EQ(r.fingerprint, stmt::fingerprint(w.imp(id).wallet_uuid, r.date, r.amount, r.dir, legacy, 0));
+    }
+
+    // Импорт, созданный до обновления: в строке прежний pattern, правило — нового вида.
+    for (auto& r : w.repo.row_map[id]) {
+        if (r.date == "2026-09-13") r.pattern = "WWW.VOLI.ME";
+    }
+    auto p = w.service->patch_rows({"u1", "t"}, id,
+                                   {{"rows", {{{"row_id", rows[1].id}, {"category_uuid", kTaxi}}}}});
+    CHECK_EQ(p.status, 200);
+    CHECK_EQ(w.repo.rules("u1").size(), 1u);
+    CHECK_EQ(w.repo.rules("u1")["VOLI"], std::string(kTaxi));
+}
+
+TEST(rules_renormalize_keeps_freshest) {
+    MemRepo repo;
+    repo.upsert_rule("u1", "VOLI", kCafe);
+    repo.upsert_rule("u1", "WWW.VOLI.ME", kTaxi); // свежее
+    repo.upsert_rule("u1", "WWW.AMAZON.COM", kTaxi);
+    repo.upsert_rule("u1", "AMAZON", kCafe); // свежее
+    repo.upsert_rule("u1", "DR.MAX", kCafe);
+    repo.upsert_rule("u2", "TEMU.COM", kCafe);
+    CHECK_EQ(repo.renormalize_rules(), 3);
+    auto rules = repo.rules("u1");
+    CHECK_EQ(rules.size(), 3u);
+    CHECK_EQ(rules["VOLI"], std::string(kTaxi));
+    CHECK_EQ(rules["AMAZON"], std::string(kCafe));
+    CHECK_EQ(rules["DR.MAX"], std::string(kCafe));
+    CHECK_EQ(repo.rules("u2")["TEMU"], std::string(kCafe));
+    CHECK_EQ(repo.renormalize_rules(), 0);
+}
+
 TEST(import_rules_batches_and_classify_failure) {
     World w;
     w.repo.upsert_rule("u1", "SHOPAA", kCafe);
