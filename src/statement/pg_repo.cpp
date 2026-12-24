@@ -163,6 +163,13 @@ const char* const kProfileSelect =
     "SELECT p.id, p.user_id, p.format_fingerprint, p.name, "
     "(SELECT count(*) FROM format_example e WHERE e.profile_id = p.id) FROM format_profile p ";
 
+const char* const kRuleColumns =
+    "id, pattern, category_uuid, (extract(epoch from updated_at) * 1000000)::bigint";
+
+RuleRec rule_of(const db::Row& r) {
+    return {r.fields[0], r.fields[1], r.fields[2], std::stoll(r.fields[3])};
+}
+
 class PgRepo : public Repo {
 public:
     explicit PgRepo(db::Pool& pool) : pool_(pool) {}
@@ -326,6 +333,50 @@ public:
                 "ON CONFLICT (user_id, pattern) DO UPDATE SET category_uuid = EXCLUDED.category_uuid, "
                 "updated_at = now()",
                 {user_id, pattern, category});
+    }
+
+    std::vector<RuleRec> list_rules(const std::string& user_id, const std::string& q, int limit,
+                                    const std::optional<RuleCursor>& after) override {
+        std::string sql = "SELECT " + std::string(kRuleColumns) + " FROM merchant_rule WHERE user_id = $1 "
+                          "AND ($2 = '' OR strpos(pattern, $2) > 0) ";
+        std::vector<std::string> params{user_id, q, std::to_string(limit)};
+        if (after) {
+            sql += "AND (updated_at, id) < ('epoch'::timestamptz + $4::bigint * interval '1 microsecond', $5::uuid) ";
+            params.push_back(std::to_string(after->updated_us));
+            params.push_back(after->id);
+        }
+        auto c = pool_.acquire();
+        auto res = c->exec(sql + "ORDER BY updated_at DESC, id DESC LIMIT $3::int", params);
+        std::vector<RuleRec> out;
+        for (const auto& r : res.rows) out.push_back(rule_of(r));
+        return out;
+    }
+
+    std::pair<RuleRec, bool> put_rule(const std::string& user_id, const std::string& pattern,
+                                      const std::string& category) override {
+        auto c = pool_.acquire();
+        // xmax = 0 — строка вставлена, а не заменена.
+        auto res = c->exec("INSERT INTO merchant_rule (user_id, pattern, category_uuid) VALUES ($1, $2, $3) "
+                           "ON CONFLICT (user_id, pattern) DO UPDATE SET category_uuid = EXCLUDED.category_uuid, "
+                           "updated_at = now() RETURNING " + std::string(kRuleColumns) + ", (xmax = 0)",
+                           {user_id, pattern, category});
+        return {rule_of(res.rows.at(0)), res.rows[0].fields[4] == "t"};
+    }
+
+    std::optional<RuleRec> set_rule_category(const std::string& id, const std::string& user_id,
+                                             const std::string& category) override {
+        auto c = pool_.acquire();
+        auto res = c->exec("UPDATE merchant_rule SET category_uuid = $3, updated_at = now() "
+                           "WHERE id = $1 AND user_id = $2 RETURNING " + std::string(kRuleColumns),
+                           {id, user_id, category});
+        if (res.rows.empty()) return std::nullopt;
+        return rule_of(res.rows[0]);
+    }
+
+    bool delete_rule(const std::string& id, const std::string& user_id) override {
+        auto c = pool_.acquire();
+        return !c->exec("DELETE FROM merchant_rule WHERE id = $1 AND user_id = $2 RETURNING id", {id, user_id})
+                    .rows.empty();
     }
 
     int renormalize_rules() override {

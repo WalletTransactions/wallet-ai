@@ -16,6 +16,22 @@ public:
     std::map<std::pair<std::string, std::string>, std::string> rule_map;
     std::map<std::pair<std::string, std::string>, int> rule_time; // вместо updated_at
     int rule_clock = 0;
+    std::map<std::pair<std::string, std::string>, std::string> rule_ids;
+
+    stmt::RuleRec rule_rec(const std::pair<std::string, std::string>& key) {
+        return {rule_ids[key], key.second, rule_map[key], rule_time[key]};
+    }
+    std::optional<std::pair<std::string, std::string>> rule_key(const std::string& id, const std::string& user_id) {
+        for (const auto& [key, rule_id] : rule_ids) {
+            if (rule_id == id && key.first == user_id) return key;
+        }
+        return std::nullopt;
+    }
+    void drop_rule(std::pair<std::string, std::string> key) {
+        rule_map.erase(key);
+        rule_time.erase(key);
+        rule_ids.erase(key);
+    }
     std::set<std::pair<std::string, std::string>> imported_set;
     std::map<std::string, stmt::UserProfileRec> profile_map;
     std::map<std::string, std::vector<stmt::ExampleRec>> example_map; // новые первыми
@@ -104,20 +120,55 @@ public:
         return out;
     }
     void upsert_rule(const std::string& user_id, const std::string& pattern, const std::string& category) override {
-        rule_map[{user_id, pattern}] = category;
-        rule_time[{user_id, pattern}] = ++rule_clock;
+        put_rule(user_id, pattern, category);
+    }
+    std::vector<stmt::RuleRec> list_rules(const std::string& user_id, const std::string& q, int limit,
+                                          const std::optional<stmt::RuleCursor>& after) override {
+        std::vector<stmt::RuleRec> out;
+        for (const auto& [key, _] : rule_map) {
+            if (key.first != user_id || key.second.find(q) == std::string::npos) continue;
+            auto r = rule_rec(key);
+            if (after && std::pair(r.updated_us, r.id) >= std::pair(after->updated_us, after->id)) continue;
+            out.push_back(r);
+        }
+        std::sort(out.begin(), out.end(), [](const auto& x, const auto& y) {
+            return std::pair(x.updated_us, x.id) > std::pair(y.updated_us, y.id);
+        });
+        if (static_cast<int>(out.size()) > limit) out.resize(static_cast<std::size_t>(limit));
+        return out;
+    }
+    std::pair<stmt::RuleRec, bool> put_rule(const std::string& user_id, const std::string& pattern,
+                                            const std::string& category) override {
+        std::pair<std::string, std::string> key{user_id, pattern};
+        bool created = rule_map.count(key) == 0;
+        if (created) rule_ids[key] = uuidgen::v4();
+        rule_map[key] = category;
+        rule_time[key] = ++rule_clock;
+        return {rule_rec(key), created};
+    }
+    std::optional<stmt::RuleRec> set_rule_category(const std::string& id, const std::string& user_id,
+                                                   const std::string& category) override {
+        auto key = rule_key(id, user_id);
+        if (!key) return std::nullopt;
+        return put_rule(key->first, key->second, category).first;
+    }
+    bool delete_rule(const std::string& id, const std::string& user_id) override {
+        auto key = rule_key(id, user_id);
+        if (!key) return false;
+        drop_rule(*key);
+        return true;
     }
     int renormalize_rules() override {
         int changed = 0;
         for (const auto& [key, category] : std::map(rule_map)) {
             std::pair<std::string, std::string> to{key.first, stmt::rule_pattern(key.second)};
             if (to == key) continue;
+            if (rule_map.count(to) == 0) rule_ids[to] = uuidgen::v4();
             if (rule_map.count(to) == 0 || rule_time[to] < rule_time[key]) {
                 rule_map[to] = category;
                 rule_time[to] = rule_time[key];
             }
-            rule_map.erase(key);
-            rule_time.erase(key);
+            drop_rule(key);
             ++changed;
         }
         return changed;

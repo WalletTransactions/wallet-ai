@@ -37,6 +37,7 @@ Telegram ─> wallet-telegram ─────────────> wallet-ai
 | PATCH / POST | `/api/ai/imports/{id}/rows` | правки строк; строка из «не разобрано» |
 | POST | `/api/ai/imports/{id}/committed` | отметить записанные строки |
 | GET / PATCH / DELETE | `/api/ai/statement-profiles[/{id}]` | профили формата выписки |
+| GET / POST / PATCH / DELETE | `/api/ai/merchant-rules[/{id}]` | правила «продавец → категория»; действуют на следующие импорты |
 | GET | `/healthz`, `/metrics`, `/version`, `/docs`, `/openapi.yaml` | служебное, без токена |
 
 ### Задания

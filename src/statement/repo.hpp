@@ -93,6 +93,20 @@ struct ExampleRec {
     nlohmann::json expected;
 };
 
+// Правило продавца для API (merchant-rules). updated_us — микросекунды эпохи:
+// курсор списка с точностью до секунды терял бы правки одной секунды.
+struct RuleRec {
+    std::string id;
+    std::string pattern;
+    std::string category_uuid;
+    long long updated_us = 0;
+};
+
+struct RuleCursor {
+    long long updated_us = 0;
+    std::string id;
+};
+
 class Repo {
 public:
     virtual ~Repo() = default;
@@ -131,6 +145,17 @@ public:
     // Пересчёт сохранённых pattern через rule_pattern; на один новый pattern
     // остаётся самое свежее правило. Возвращает число изменённых, повтор — 0.
     virtual int renormalize_rules() = 0;
+
+    // Правила для API, новые правки первыми; q — подстрока pattern в верхнем
+    // регистре (пусто — все), after — последнее правило прошлой страницы.
+    virtual std::vector<RuleRec> list_rules(const std::string& user_id, const std::string& q, int limit,
+                                            const std::optional<RuleCursor>& after) = 0;
+    // Создать или заменить категорию; second — создано.
+    virtual std::pair<RuleRec, bool> put_rule(const std::string& user_id, const std::string& pattern,
+                                              const std::string& category_uuid) = 0;
+    virtual std::optional<RuleRec> set_rule_category(const std::string& id, const std::string& user_id,
+                                                     const std::string& category_uuid) = 0;
+    virtual bool delete_rule(const std::string& id, const std::string& user_id) = 0;
 
     virtual std::set<std::string> imported(const std::string& user_id, const std::vector<std::string>& fingerprints) = 0;
     virtual void add_imported(const std::string& user_id, const std::vector<std::string>& fingerprints) = 0;

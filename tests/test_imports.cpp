@@ -453,6 +453,77 @@ TEST(rules_renormalize_keeps_freshest) {
     CHECK_EQ(repo.renormalize_rules(), 0);
 }
 
+TEST(merchant_rules_api) {
+    World w;
+    const imports::User u{"u1", "t"};
+    const imports::User other{"u2", "t"};
+
+    auto voli = w.service->create_rule(u, {{"pattern", "Voli41"}, {"category_uuid", kCafe}});
+    CHECK_EQ(voli.status, 201);
+    CHECK_EQ(voli.body["pattern"], "VOLI");
+    auto again = w.service->create_rule(u, {{"pattern", "www.voli.me"}, {"category_uuid", kTaxi}});
+    CHECK_EQ(again.status, 200);
+    CHECK_EQ(again.body["id"], voli.body["id"]);
+    CHECK_EQ(again.body["category_uuid"], kTaxi);
+
+    const char* unknown = "99999999-9999-4999-8999-999999999999";
+    CHECK_EQ(w.service->create_rule(u, {{"pattern", "X"}, {"category_uuid", unknown}}).body["error"], "unknown_category");
+    // Кошелёк — не категория.
+    CHECK_EQ(w.service->create_rule(u, {{"pattern", "X"}, {"category_uuid", kWallet}}).status, 400);
+    CHECK_EQ(w.service->create_rule(u, {{"pattern", "X"}}).status, 400);
+    for (const char* bad : {"", "  ", "4021"}) {
+        CHECK_EQ(w.service->create_rule(u, {{"pattern", bad}, {"category_uuid", kCafe}}).body["error"], "bad_pattern");
+    }
+    CHECK_EQ(w.service->create_rule(u, {{"pattern", std::string(300, 'A')}, {"category_uuid", kCafe}}).status, 400);
+    CHECK_EQ(w.service->create_rule(u, nullptr).status, 400);
+
+    w.service->create_rule(u, {{"pattern", "TEAMEDICA"}, {"category_uuid", kHealth}});
+    w.service->create_rule(u, {{"pattern", "Аптека"}, {"category_uuid", kHealth}});
+    w.service->create_rule(other, {{"pattern", "VOLI"}, {"category_uuid", kCafe}});
+
+    // Список: только свои, новые правки первыми, страницами без пропусков.
+    auto all = w.service->merchant_rules(u, "", "", "").body;
+    REQUIRE(all["rules"].size() == 3u);
+    CHECK_EQ(all["rules"][0]["pattern"], "АПТЕКА");
+    CHECK(all["next_cursor"].is_null());
+    auto p1 = w.service->merchant_rules(u, "", "2", "").body;
+    REQUIRE(p1["rules"].size() == 2u && p1["next_cursor"].is_string());
+    auto p2 = w.service->merchant_rules(u, "", "2", p1["next_cursor"]).body;
+    REQUIRE(p2["rules"].size() == 1u);
+    CHECK_EQ(p2["rules"][0]["pattern"], "VOLI");
+    CHECK(p2["next_cursor"].is_null());
+    CHECK_EQ(w.service->merchant_rules(u, "voli", "", "").body["rules"].size(), 1u);
+    CHECK_EQ(w.service->merchant_rules(u, "апт", "", "").body["rules"].size(), 1u);
+    CHECK_EQ(w.service->merchant_rules(u, "нет", "", "").body["rules"].size(), 0u);
+    for (const char* bad : {"0", "-1", "x", "9999999"}) CHECK_EQ(w.service->merchant_rules(u, "", bad, "").status, 400);
+    for (const char* bad : {"x", "1_x", "_", "1_zzzzzzzz-9999-4999-8999-999999999999"}) {
+        CHECK_EQ(w.service->merchant_rules(u, "", "", bad).body["error"], "bad_cursor");
+    }
+
+    // Чужое правило — 404 и не меняется.
+    std::string id = voli.body["id"];
+    CHECK_EQ(w.service->patch_rule(other, id, {{"category_uuid", kHealth}}).status, 404);
+    CHECK_EQ(w.service->delete_rule(other, id).status, 404);
+    CHECK_EQ(w.repo.rules("u1")["VOLI"], std::string(kTaxi));
+
+    // Смена категории действует на следующий импорт, удаление — отдаёт строку модели.
+    CHECK_EQ(w.service->patch_rule(u, id, {{"category_uuid", unknown}}).status, 400);
+    CHECK_EQ(w.service->patch_rule(u, id, {{"category_uuid", kCafe}}).body["category_uuid"], kCafe);
+    std::string first = w.create_ok("u1", "Выписка\n12.09.2026 VOLI41 -10,00\n");
+    w.drain();
+    REQUIRE(w.repo.rows(first).size() == 1u);
+    CHECK_EQ(w.repo.rows(first)[0].category_uuid, std::string(kCafe));
+    CHECK_EQ(w.repo.rows(first)[0].category_source, std::string("rule"));
+    int calls = w.llm.classify_calls;
+    CHECK_EQ(w.service->delete_rule(u, id).status, 204);
+    CHECK_EQ(w.service->delete_rule(u, id).status, 404);
+    CHECK_EQ(w.repo.rows(first)[0].category_uuid, std::string(kCafe)); // готовый импорт не пересчитан
+    std::string second = w.create_ok("u1", "Выписка\n13.09.2026 VOLI41 -11,00\n");
+    w.drain();
+    CHECK_EQ(w.llm.classify_calls, calls + 1);
+    CHECK(w.repo.rows(second)[0].category_source != "rule");
+}
+
 TEST(import_rules_batches_and_classify_failure) {
     World w;
     w.repo.upsert_rule("u1", "SHOPAA", kCafe);

@@ -87,6 +87,27 @@ void register_routes(httplib::Server& svr, AppState& state) {
                      [](Service& s, const User& u, const httplib::Request& r, const json&) {
                          return s.delete_profile(u, r.matches[1]);
                      }));
+
+    // Настоящая форма uuid, а не 36 символов: id уходит в запрос к базе.
+    const std::string rule_id = "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
+    svr.Get("/api/ai/merchant-rules",
+            route("GET /api/ai/merchant-rules", [](Service& s, const User& u, const httplib::Request& r, const json&) {
+                return s.merchant_rules(u, r.get_param_value("q"), r.get_param_value("limit"),
+                                        r.get_param_value("cursor"));
+            }));
+    svr.Post("/api/ai/merchant-rules",
+             route("POST /api/ai/merchant-rules",
+                   [](Service& s, const User& u, const auto&, const json& b) { return s.create_rule(u, b); }));
+    svr.Patch("/api/ai/merchant-rules/" + rule_id,
+              route("PATCH /api/ai/merchant-rules/:id",
+                    [](Service& s, const User& u, const httplib::Request& r, const json& b) {
+                        return s.patch_rule(u, r.matches[1], b);
+                    }));
+    svr.Delete("/api/ai/merchant-rules/" + rule_id,
+               route("DELETE /api/ai/merchant-rules/:id",
+                     [](Service& s, const User& u, const httplib::Request& r, const json&) {
+                         return s.delete_rule(u, r.matches[1]);
+                     }));
 }
 
 } // namespace imports
