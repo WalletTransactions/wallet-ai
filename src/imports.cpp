@@ -65,12 +65,13 @@ bool known_category(const json& accounts, const std::string& uuid) {
     return false;
 }
 
-// Строка закрыта: записана или её не пишут (пропущена, дубль, доход).
+// Строка закрыта: записана или её не пишут (пропущена, дубль, доход, игнор,
+// перевод без кошелька).
 bool closed(const stmt::RowRec& r) {
     if (r.committed) return true;
     if (r.decision == "skip" || r.decision == "duplicate") return true;
     std::string g = group_of(r);
-    return g == "exists" || g == "imported" || g == "income_transfer";
+    return g == "exists" || g == "imported" || g == "income" || g == "transfer" || g == "ignored";
 }
 
 std::string trim_comment(const std::string& s) { return stmt::utf8_prefix(stmt::trim(s), 255); }
@@ -81,8 +82,37 @@ void count_import(const std::string& status) {
 
 } // namespace
 
+std::string transfer_reason(const stmt::RowRec& r) {
+    if (r.counter_wallet_uuid.empty()) return "no_wallet";
+    if (r.flow.empty()) return "no_flow";
+    return r.same_currency ? "" : "currency_differs";
+}
+
+stmt::RuleTargets rule_targets(const stmt::ImportRec& imp) {
+    std::set<std::string> archived;
+    if (auto it = imp.accounts.find("accounts"); it != imp.accounts.end() && it->is_array()) {
+        for (const auto& a : *it) {
+            auto flag = a.find("is_archived");
+            if (flag != a.end() && *flag == true) archived.insert(a.value("uuid", ""));
+        }
+    }
+    stmt::RuleTargets out;
+    auto accounts = resolver::parse_accounts(imp.accounts);
+    for (const auto& c : accounts.categories) {
+        if (archived.count(c.uuid) == 0) out.categories.insert(c.uuid);
+    }
+    for (const auto& w : accounts.wallets) {
+        if (archived.count(w.uuid) == 0) out.wallets[w.uuid] = w.iso_code;
+    }
+    out.import_wallet = imp.wallet_uuid;
+    out.import_currency = wallet_currency(imp.accounts, imp.wallet_uuid);
+    return out;
+}
+
 std::string group_of(const stmt::RowRec& r) {
-    if (r.dir != "expense") return "income_transfer";
+    if (r.decision == "ignore" || (r.rule_ignore == "on" && r.decision.empty())) return "ignored";
+    if (r.dir == "income") return "income";
+    if (r.dir == "transfer" && !transfer_reason(r).empty()) return "transfer";
     if (!r.check.empty()) return "check";
     if (r.decision == "duplicate") return "exists";
     if (r.decision != "include") {
@@ -90,7 +120,7 @@ std::string group_of(const stmt::RowRec& r) {
         if (r.match == "exists") return "exists";
         if (r.match == "possible_duplicate") return "possible_duplicate";
     }
-    if (r.category_uuid.empty()) return "needs_category";
+    if (r.dir == "expense" && r.category_uuid.empty()) return "needs_category";
     return "ready";
 }
 
@@ -116,7 +146,7 @@ static json candidate_json(const WalletOp& op) {
 }
 
 void reconcile(std::vector<stmt::RowRec>& rows, const std::vector<WalletOp>& ops,
-               const std::set<std::string>& imported_fps) {
+               const std::set<std::string>& imported_fps, const std::string& wallet_uuid) {
     std::set<std::string> own; // операции, записанные из этого импорта
     for (const auto& r : rows) {
         if (r.committed) own.insert(r.op_uuid);
@@ -133,7 +163,7 @@ void reconcile(std::vector<stmt::RowRec>& rows, const std::vector<WalletOp>& ops
             r.match = "imported";
             continue;
         }
-        if (r.dir == "expense") order.push_back(&r);
+        if (r.dir == "expense" || (r.dir == "transfer" && transfer_reason(r).empty())) order.push_back(&r);
     }
     std::stable_sort(order.begin(), order.end(), [](const stmt::RowRec* a, const stmt::RowRec* b) {
         return a->date < b->date;
@@ -142,9 +172,15 @@ void reconcile(std::vector<stmt::RowRec>& rows, const std::vector<WalletOp>& ops
         auto cents = stmt::parse_amount(r->amount);
         if (!cents || r->date.empty()) continue;
         stmt::Epoch day = epoch_of(r->date);
+        std::string from;
+        std::string to;
+        if (r->dir == "transfer") {
+            from = r->flow == "out" ? wallet_uuid : r->counter_wallet_uuid;
+            to = r->flow == "out" ? r->counter_wallet_uuid : wallet_uuid;
+        }
         std::vector<std::size_t> cand;
         for (std::size_t i = 0; i < ops.size(); ++i) {
-            if (used[i] || ops[i].cents != *cents) continue;
+            if (used[i] || ops[i].cents != *cents || ops[i].from != from || ops[i].to != to) continue;
             stmt::Epoch diff = epoch_of(ops[i].date) - day;
             if (diff >= -kDay && diff <= kDay) cand.push_back(i);
         }
@@ -317,6 +353,9 @@ Reply Service::create(const User& u, const json& body) {
             r.pattern = stmt::pattern_of(v->description);
             r.check = v->check;
             r.classified = r.dir != "expense";
+            r.flow = cr.flow;
+            r.source_type = cr.type;
+            r.ref = stmt::ref_of({v->description}); // в других колонках — остаток и id операций
             // Окончательные отпечатки — в finish_extraction, как у строк модели.
             r.fingerprint = stmt::fingerprint(imp.wallet_uuid, r.date, r.amount, r.dir, r.pattern, 0);
             r.op_uuid = stmt::op_uuid(r.fingerprint);
@@ -396,7 +435,7 @@ Reply Service::get(const User& u, const std::string& id, bool force_reconcile) {
         if (fetch_ops(u, *imp, rows, ops)) {
             std::vector<std::string> fps;
             for (const auto& r : rows) fps.push_back(r.fingerprint);
-            reconcile(rows, ops, repo_.imported(u.user_id, fps));
+            reconcile(rows, ops, repo_.imported(u.user_id, fps), imp->wallet_uuid);
             repo_.save_rows(imp->id, rows);
             imp->reconciled_at = t;
             repo_.save_import(*imp);
@@ -430,10 +469,16 @@ bool Service::fetch_ops(const User& u, const stmt::ImportRec& imp, const std::ve
             return false;
         }
         for (const auto& op : res.body["operations"]) {
-            if (op.value("kind", "") != "expense" || op.value("wallet_uuid", "") != imp.wallet_uuid) continue;
+            bool transfer = op.value("kind", "") == "transfer";
+            std::string op_from = transfer ? op.value("from_uuid", "") : "";
+            std::string op_to = transfer ? op.value("to_uuid", "") : "";
+            bool ours = transfer ? op_from == imp.wallet_uuid || op_to == imp.wallet_uuid
+                                 : op.value("kind", "") == "expense" && op.value("wallet_uuid", "") == imp.wallet_uuid;
+            if (!ours) continue;
             auto cents = stmt::parse_amount(op.value("amount", ""));
             std::string date = op.value("date", "").substr(0, 10);
-            if (cents) out.push_back({op.value("operation_uuid", ""), date, *cents, op.value("category_name", "")});
+            if (!cents) continue;
+            out.push_back({op.value("operation_uuid", ""), date, *cents, op.value("category_name", ""), op_from, op_to});
         }
         if (!res.body.value("has_more", false)) return true;
         cursor = "&cursor_date=" + reports::url_encode(res.body.value("next_cursor_date", "")) +
@@ -483,13 +528,17 @@ json Service::view(const stmt::ImportRec& imp, const std::vector<stmt::RowRec>* 
     };
     std::map<std::string, int> groups = {{"ready", 0},     {"needs_category", 0}, {"possible_duplicate", 0},
                                          {"check", 0},     {"exists", 0},         {"imported", 0},
-                                         {"income_transfer", 0}, {"unparsed", 0}};
+                                         {"income", 0},    {"transfer", 0},       {"ignored", 0},
+                                         {"unparsed", 0}};
     json items = json::array();
     json operations = json::array();
     std::set<int> covered;
+    auto or_null = [](const std::string& s) { return s.empty() ? json(nullptr) : json(s); };
     for (const auto& r : *rows) {
         std::string g = group_of(r);
         ++groups[g];
+        bool transfer = r.dir == "transfer";
+        bool by_rule = g == "ignored" && r.decision != "ignore";
         if (r.check.empty()) covered.insert(r.lines.begin(), r.lines.end());
         items.push_back({{"row_id", r.id},
                          {"group", g},
@@ -502,7 +551,8 @@ json Service::view(const stmt::ImportRec& imp, const std::vector<stmt::RowRec>* 
                          {"pattern", r.pattern},
                          {"comment", r.comment ? json(*r.comment) : json(nullptr)},
                          {"category_uuid", r.category_uuid.empty() ? json(nullptr) : json(r.category_uuid)},
-                         {"source", r.origin == "manual"          ? json("manual")
+                         {"source", by_rule                     ? json("rule")
+                                    : r.origin == "manual"      ? json("manual")
                                     : r.category_source.empty() ? json(nullptr)
                                                                 : json(r.category_source)},
                          {"suggestion", r.suggestion.empty() ? json(nullptr) : json(r.suggestion)},
@@ -510,14 +560,21 @@ json Service::view(const stmt::ImportRec& imp, const std::vector<stmt::RowRec>* 
                          {"match", r.match.empty() ? json(nullptr) : json(r.match)},
                          {"match_candidates", r.match_candidates},
                          {"decision", r.decision.empty() ? json(nullptr) : json(r.decision)},
+                         {"flow", transfer ? or_null(r.flow) : json(nullptr)},
+                         {"counter_wallet_uuid", transfer ? or_null(r.counter_wallet_uuid) : json(nullptr)},
+                         {"counter_source",
+                          transfer && !r.counter_wallet_uuid.empty() ? or_null(r.counter_source) : json(nullptr)},
+                         {"transfer_reason", transfer ? or_null(transfer_reason(r)) : json(nullptr)},
                          {"edited", r.edited},
                          {"committed", r.committed}});
         if (g == "ready" && r.decision != "skip" && !r.committed) {
+            const std::string& other = transfer ? r.counter_wallet_uuid : r.category_uuid;
+            bool incoming = transfer && r.flow == "in";
             operations.push_back({{"uuid", r.op_uuid},
                                   {"row_id", r.id},
                                   {"date", r.date + " 12:00:00"},
-                                  {"acc_fr_uuid", imp.wallet_uuid},
-                                  {"acc_to_uuid", r.category_uuid},
+                                  {"acc_fr_uuid", incoming ? other : imp.wallet_uuid},
+                                  {"acc_to_uuid", incoming ? imp.wallet_uuid : other},
                                   {"amount", r.amount},
                                   {"comment", trim_comment(r.comment ? *r.comment : r.description)}});
         }
@@ -587,9 +644,14 @@ void Service::learn_format(const User& u, const stmt::ImportRec& imp, const stmt
     repo_.add_example(profile->id, {source, expected}, cfg_.examples_per_format);
 }
 
-void Service::maybe_done(stmt::ImportRec& imp, const std::vector<stmt::RowRec>& rows) {
+void Service::maybe_done(stmt::ImportRec& imp, const std::vector<stmt::RowRec>& rows, bool written) {
     if (imp.status != "ready") return;
     for (const auto& r : rows) {
+        // Правка другой строки не должна отнять возможность выбрать кошелёк.
+        if (!written && !r.committed && r.decision.empty() && group_of(r) == "transfer" &&
+            transfer_reason(r) != "currency_differs") {
+            return;
+        }
         if (!closed(r)) return;
     }
     imp.status = "done";
@@ -605,6 +667,7 @@ Reply Service::patch_rows(const User& u, const std::string& id, const json& body
     if (!body.is_object() || !body.contains("rows") || !body["rows"].is_array()) return error(400, "bad_request");
     auto rows = repo_.rows(imp->id);
     std::string today = iso_date(now_());
+    const std::string currency = wallet_currency(imp->accounts, imp->wallet_uuid);
 
     // Сначала проверка всей пачки — правки применяются все или ни одной.
     for (const auto& p : body["rows"]) {
@@ -630,9 +693,20 @@ Reply Service::patch_rows(const User& u, const std::string& id, const json& body
                                                              p["dir"] != "transfer"))) {
             return error(400, "bad_dir");
         }
+        std::string dir = p.contains("dir") ? p["dir"].get<std::string>() : it->dir;
+        if (p.contains("flow") && !p["flow"].is_null()) {
+            if (p["flow"] != "in" && p["flow"] != "out") return error(400, "bad_flow");
+            if (dir != "transfer") return error(400, "not_transfer");
+        }
+        if (p.contains("counter_wallet_uuid") && !p["counter_wallet_uuid"].is_null()) {
+            const auto& w = p["counter_wallet_uuid"];
+            if (dir != "transfer") return error(400, "not_transfer");
+            if (!w.is_string() || wallet_currency(imp->accounts, w).empty()) return error(400, "unknown_wallet");
+            if (w == imp->wallet_uuid) return error(400, "same_wallet");
+        }
         if (p.contains("decision") && !p["decision"].is_null() &&
-            (!p["decision"].is_string() ||
-             (p["decision"] != "include" && p["decision"] != "skip" && p["decision"] != "duplicate"))) {
+            (!p["decision"].is_string() || (p["decision"] != "include" && p["decision"] != "skip" &&
+                                            p["decision"] != "duplicate" && p["decision"] != "ignore"))) {
             return error(400, "bad_decision");
         }
         if (p.contains("comment") && !p["comment"].is_null() && !p["comment"].is_string()) {
@@ -658,20 +732,56 @@ Reply Service::patch_rows(const User& u, const std::string& id, const json& body
             row.edited = true;
         }
         if (p.contains("dir")) {
-            format_edit = format_edit || p["dir"] != row.dir;
-            row.dir = p["dir"];
+            std::string dir = p["dir"];
+            format_edit = format_edit || dir != row.dir;
+            if (dir == "transfer" && row.dir != dir && row.flow.empty()) row.flow = row.dir == "income" ? "in" : "out";
+            if (dir != row.dir) stmt::set_counter(row, "", "", false);
+            row.dir = dir;
             row.edited = true;
         }
         if (p.contains("comment")) row.comment = p["comment"].is_null() ? std::nullopt
                                                                         : std::optional<std::string>(trim_comment(p["comment"]));
-        if (p.contains("decision")) row.decision = p["decision"].is_null() ? "" : p["decision"].get<std::string>();
+        if (p.contains("flow")) {
+            std::string flow = p["flow"].is_null() ? "" : p["flow"].get<std::string>();
+            if (flow != row.flow && row.match != "imported") {
+                row.match.clear();
+                row.match_candidates = json();
+            }
+            row.flow = flow;
+        }
+        if (p.contains("counter_wallet_uuid") && row.dir == "transfer") {
+            const auto& w = p["counter_wallet_uuid"];
+            std::string wallet = w.is_null() ? "" : w.get<std::string>();
+            // manual без кошелька — выбор снят: правило его не вернёт.
+            stmt::set_counter(row, wallet, "manual",
+                              !wallet.empty() && wallet_currency(imp->accounts, wallet) == currency);
+            auto [kind, key] = stmt::transfer_key(row);
+            if (!wallet.empty() && !key.empty()) repo_.upsert_rule(u.user_id, kind, key, "transfer", wallet);
+        }
+        if (p.contains("decision")) {
+            std::string decision = p["decision"].is_null() ? "" : p["decision"].get<std::string>();
+            // Вернуть строку из игнора — не то же, что «писать, даже если дубль».
+            if (group_of(row) == "ignored" && (decision.empty() || decision == "include")) {
+                decision.clear();
+                row.rule_ignore = "off";
+            }
+            row.decision = decision;
+            if (decision == "ignore") {
+                row.rule_ignore.clear();
+                auto [kind, key] = stmt::ignore_key(row);
+                if (!key.empty()) repo_.upsert_rule(u.user_id, kind, key, "ignore", "");
+            }
+        }
+        for (const char* field : {"amount", "date", "dir", "flow", "counter_wallet_uuid", "decision"}) {
+            if (p.contains(field)) imp->reconciled_at.reset(); // новая сверка при следующем GET
+        }
         if (p.contains("category_uuid")) {
             row.category_uuid = p["category_uuid"].is_null() ? "" : p["category_uuid"].get<std::string>();
             row.category_source = row.category_uuid.empty() ? "" : "user";
             // Правило продавца и соседние строки с тем же pattern (statement-categorization).
-            if (!row.category_uuid.empty() && !row.pattern.empty()) {
+            if (!row.category_uuid.empty() && !row.pattern.empty() && row.dir == "expense") {
                 // Строка импорта, созданного до обновления, держит прежний pattern.
-                repo_.upsert_rule(u.user_id, stmt::rule_pattern(row.pattern), row.category_uuid);
+                repo_.upsert_rule(u.user_id, "pattern", stmt::rule_pattern(row.pattern), "category", row.category_uuid);
                 for (auto& other : rows) {
                     if (&other == &row || other.committed || other.pattern != row.pattern ||
                         other.category_source == "user") {
@@ -684,9 +794,11 @@ Reply Service::patch_rows(const User& u, const std::string& id, const json& body
         }
         if (format_edit) learn_format(u, *imp, row);
     }
+    // Кошельки и игнор — остальным строкам импорта; категории соседям — выше.
+    stmt::apply_rules(rows, repo_.rules(u.user_id), rule_targets(*imp), false);
     assign_fingerprints(rows, imp->wallet_uuid);
     repo_.save_rows(imp->id, rows);
-    maybe_done(*imp, rows);
+    maybe_done(*imp, rows, false);
     repo_.save_import(*imp);
     return {200, view(*imp, &rows, true)};
 }
@@ -730,7 +842,7 @@ Reply Service::add_row(const User& u, const std::string& id, const json& body) {
     rows.push_back(r);
     assign_fingerprints(rows, imp->wallet_uuid);
     repo_.insert_row(imp->id, rows.back());
-    if (!category.empty() && !r.pattern.empty()) repo_.upsert_rule(u.user_id, r.pattern, category);
+    if (!category.empty() && !r.pattern.empty()) repo_.upsert_rule(u.user_id, "pattern", r.pattern, "category", category);
     repo_.save_rows(imp->id, rows);
     imp->reconciled_at.reset(); // новая строка проходит ту же сверку при следующем GET
     repo_.save_import(*imp);
@@ -753,7 +865,7 @@ Reply Service::committed(const User& u, const std::string& id, const json& body)
     }
     repo_.add_imported(u.user_id, fps);
     repo_.save_rows(imp->id, rows);
-    maybe_done(*imp, rows);
+    maybe_done(*imp, rows, true);
     repo_.save_import(*imp);
     applog::info("import rows committed", {{"event", "import_committed"},
                                            {"import_id", imp->id},
@@ -877,6 +989,26 @@ Reply Service::patch_rule(const User& u, const std::string& id, const json& body
 
 Reply Service::delete_rule(const User& u, const std::string& id) {
     if (!repo_.delete_rule(id, u.user_id)) return error(404, "правила нет");
+    return {204, nullptr};
+}
+
+Reply Service::statement_rules(const User& u) {
+    json out = json::array();
+    for (const auto& r : repo_.rules(u.user_id)) {
+        json j = {{"id", r.id},
+                  {"key_kind", r.key_kind},
+                  {"key", r.key},
+                  {"action", r.action},
+                  {"updated_at", iso_time(r.updated_us / 1000000)}};
+        if (r.action == "category") j["category_uuid"] = r.target_uuid;
+        if (r.action == "transfer") j["wallet_uuid"] = r.target_uuid;
+        out.push_back(std::move(j));
+    }
+    return {200, {{"rules", out}}};
+}
+
+Reply Service::delete_statement_rule(const User& u, const std::string& id) {
+    if (!repo_.delete_statement_rule(id, u.user_id)) return error(404, "правила нет");
     return {204, nullptr};
 }
 

@@ -73,11 +73,19 @@ struct RowRec {
     std::string check;
     std::string match; // exists | possible_duplicate | imported | ""
     nlohmann::json match_candidates; // null или массив
-    std::string decision; // include | skip | duplicate | ""
+    std::string decision; // include | skip | duplicate | ignore | ""
     bool edited = false;
     bool committed = false;
     std::string fingerprint;
     std::string op_uuid;
+    // Перевод между своими кошельками (add-statement-transfers).
+    std::string flow;                // in | out | "" — относительно кошелька импорта
+    std::string counter_wallet_uuid; // второй кошелёк
+    std::string counter_source;      // rule | manual | ""; manual без кошелька — выбор снят
+    bool same_currency = false;      // валюта второго кошелька та же
+    std::string source_type;         // тип операции из CSV
+    std::string ref;                 // последние 4 цифры номера счёта или договора
+    std::string rule_ignore;         // on — игнор по правилу, off — строку вернули, ""
 };
 
 struct UserProfileRec {
@@ -99,6 +107,17 @@ struct RuleRec {
     std::string id;
     std::string pattern;
     std::string category_uuid;
+    long long updated_us = 0;
+};
+
+// Правило строк выписки: ключ (pattern | ref | type) → действие (category |
+// transfer | ignore); target_uuid — категория или кошелёк, у ignore пусто.
+struct StatementRule {
+    std::string id;
+    std::string key_kind;
+    std::string key;
+    std::string action;
+    std::string target_uuid;
     long long updated_us = 0;
 };
 
@@ -139,13 +158,17 @@ public:
     virtual void insert_row(const std::string& import_id, const RowRec& r) = 0;
     virtual void save_rows(const std::string& import_id, const std::vector<RowRec>& rows) = 0;
 
-    virtual std::map<std::string, std::string> rules(const std::string& user_id) = 0;
-    virtual void upsert_rule(const std::string& user_id, const std::string& pattern,
-                             const std::string& category_uuid) = 0;
+    // Все правила пользователя, новые правки первыми.
+    virtual std::vector<StatementRule> rules(const std::string& user_id) = 0;
+    // Создать или заменить правило ключа.
+    virtual void upsert_rule(const std::string& user_id, const std::string& key_kind, const std::string& key,
+                             const std::string& action, const std::string& target_uuid) = 0;
+    virtual bool delete_statement_rule(const std::string& id, const std::string& user_id) = 0;
     // Пересчёт сохранённых pattern через rule_pattern; на один новый pattern
     // остаётся самое свежее правило. Возвращает число изменённых, повтор — 0.
     virtual int renormalize_rules() = 0;
 
+    // Дальше — только правила категорий по pattern (merchant-rules).
     // Правила для API, новые правки первыми; q — подстрока pattern в верхнем
     // регистре (пусто — все), after — последнее правило прошлой страницы.
     virtual std::vector<RuleRec> list_rules(const std::string& user_id, const std::string& q, int limit,

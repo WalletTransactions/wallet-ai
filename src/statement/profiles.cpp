@@ -420,6 +420,8 @@ std::optional<std::vector<ColumnRow>> parse_by_columns(const Profile& p, const s
         ColumnRow r;
         r.line = static_cast<int>(n) + 1;
         r.candidate = {{r.line}, date, format_cents(*cents), dir, upper(field(i_cur)), field(i_desc)};
+        r.flow = minus ? "out" : "in";
+        r.type = trim(field(i_type));
         out.push_back(std::move(r));
     }
     return out;

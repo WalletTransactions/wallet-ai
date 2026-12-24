@@ -38,6 +38,7 @@ Telegram ─> wallet-telegram ─────────────> wallet-ai
 | POST | `/api/ai/imports/{id}/committed` | отметить записанные строки |
 | GET / PATCH / DELETE | `/api/ai/statement-profiles[/{id}]` | профили формата выписки |
 | GET / POST / PATCH / DELETE | `/api/ai/merchant-rules[/{id}]` | правила «продавец → категория»; действуют на следующие импорты |
+| GET / DELETE | `/api/ai/statement-rules[/{id}]` | все правила строк выписки: категории, переводы, игнор |
 | GET | `/healthz`, `/metrics`, `/version`, `/docs`, `/openapi.yaml` | служебное, без токена |
 
 ### Задания
@@ -201,7 +202,7 @@ curl "$GW/api/ai/jobs/$ID?wait=25" -H "Authorization: Bearer $T"
    в этих строках (`src/statement/verify.cpp`). Не прошла — `check`, строки с
    суммой без операции — «не разобрано». CSV со встроенным профилем колонок
    (`[columns]`/`[types]`, Wirex) разбирается кодом без LLM.
-3. Категории: правила пользователя (`merchant_rule`, растут из его правок;
+3. Категории: правила пользователя (`statement_rule`, растут из его правок;
    ключ — `pattern` из `src/statement/pattern.cpp`: без номеров, города,
    `WWW.` и домена, `VOLI41` и `WWW.VOLI.ME` → `VOLI`; сохранённые правила
    пересчитываются при старте, отпечаток строки считается по прежнему виду),
@@ -211,6 +212,16 @@ curl "$GW/api/ai/jobs/$ID?wait=25" -H "Authorization: Bearer $T"
    (`/api/reports/operations` токеном запроса) и отдаёт группы и готовые
    операции с `uuid` v5 от отпечатка. Клиент шлёт их в `POST /sync/push` и
    отмечает `POST …/committed`.
+
+Переводы и игнор (`src/statement/rules.cpp`, спеки `statement-transfers` и
+`statement-rules`). Строке-переводу нужны направление (`flow`, знак суммы в
+выписке) и второй кошелёк той же валюты; тогда она уходит в `ready` одной
+операцией кошелёк → кошелёк и сверяется с записанными переводами той же пары
+и направления — вторая выписка перевод не задвоит. Иначе строка в `transfer` с
+`transfer_reason`. Выбор кошелька и `decision: ignore` запоминаются правилом;
+порядок ключей при применении — тип CSV, последние 4 цифры номера договора,
+`pattern`. Все правила — `GET /api/ai/statement-rules`; `/merchant-rules`
+показывает только категории. Доходы и переводы между валютами не записываются.
 
 Профили формата — `prompts/banks/*.txt` (встроенные: `tbank` — PDF ТБанка,
 `wirex` — CSV Wirex, `weavepay` — PDF Weave Pay; секции `[signature]`, `[hints]`, `[examples]`, `[check]`

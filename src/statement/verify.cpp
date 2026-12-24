@@ -384,6 +384,12 @@ std::optional<Verified> verify_row(const Candidate& c, const VerifyContext& ctx)
         }
     }
     if (found == nullptr) v.check = "amount_not_in_text";
+    for (const auto& a : seen) {
+        if (cents && a.cents == *cents && a.sign != 0) {
+            v.flow = a.sign == '-' ? "out" : "in";
+            break;
+        }
+    }
 
     // Знак исходника перекрывает направление модели (переводы не трогаем).
     if (found != nullptr && found->sign == '-' && v.dir == "income") v.dir = "expense";

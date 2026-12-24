@@ -108,6 +108,14 @@ void register_routes(httplib::Server& svr, AppState& state) {
                      [](Service& s, const User& u, const httplib::Request& r, const json&) {
                          return s.delete_rule(u, r.matches[1]);
                      }));
+    svr.Get("/api/ai/statement-rules",
+            route("GET /api/ai/statement-rules",
+                  [](Service& s, const User& u, const auto&, const json&) { return s.statement_rules(u); }));
+    svr.Delete("/api/ai/statement-rules/" + rule_id,
+               route("DELETE /api/ai/statement-rules/:id",
+                     [](Service& s, const User& u, const httplib::Request& r, const json&) {
+                         return s.delete_statement_rule(u, r.matches[1]);
+                     }));
 }
 
 } // namespace imports
