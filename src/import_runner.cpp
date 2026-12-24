@@ -173,19 +173,14 @@ void Runner::finish_extraction(stmt::ImportRec& imp) {
     auto rows = repo_.rows(imp.id);
     assign_fingerprints(rows, imp.wallet_uuid);
     // Правила пользователя — без LLM (statement-categorization).
-    auto rules = repo_.rules(imp.user_id);
-    auto accounts = resolver::parse_accounts(imp.accounts);
-    std::set<std::string> live;
-    for (const auto& c : accounts.categories) live.insert(c.uuid);
+    auto targets = rule_targets(imp);
+    stmt::apply_rules(rows, repo_.rules(imp.user_id), targets, true);
     std::set<std::string> patterns;
     for (auto& r : rows) {
+        if (r.category_source == "rule") r.classified = true;
         if (!needs_category(r)) continue;
-        auto rule = rules.find(r.pattern);
-        if (!r.pattern.empty() && rule != rules.end() && live.count(rule->second) != 0) {
-            r.category_uuid = rule->second;
-            r.category_source = "rule";
-            r.classified = true;
-        } else if (r.pattern.empty() || accounts.categories.empty()) {
+        // Игнорируемым строкам категория не нужна — модель не зовём.
+        if (r.rule_ignore == "on" || r.pattern.empty() || targets.categories.empty()) {
             r.classified = true;
         } else {
             patterns.insert(r.pattern);
@@ -386,6 +381,10 @@ parse_expense::Outcome Runner::extract(const jobs::Job& job) {
         r.pattern = stmt::pattern_of(v->description);
         r.check = v->check;
         r.classified = r.dir != "expense";
+        r.flow = v->flow;
+        std::vector<std::string> source;
+        for (int line : v->lines) source.push_back(lines[static_cast<std::size_t>(line) - 1]);
+        r.ref = stmt::ref_of(source); // из исходника: модель теряет номер договора
         // Окончательные отпечатки — после всех фрагментов (k по импорту).
         r.fingerprint = stmt::fingerprint(imp->wallet_uuid, r.date, r.amount, r.dir, r.pattern, 0);
         r.op_uuid = stmt::op_uuid(r.fingerprint);

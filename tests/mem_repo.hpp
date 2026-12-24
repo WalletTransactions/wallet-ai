@@ -13,24 +13,24 @@ public:
     std::map<std::string, stmt::ImportRec> imports;
     std::map<std::string, std::vector<stmt::ChunkRec>> chunk_map;
     std::map<std::string, std::vector<stmt::RowRec>> row_map;
-    std::map<std::pair<std::string, std::string>, std::string> rule_map;
-    std::map<std::pair<std::string, std::string>, int> rule_time; // вместо updated_at
-    int rule_clock = 0;
-    std::map<std::pair<std::string, std::string>, std::string> rule_ids;
+    std::vector<std::pair<std::string, stmt::StatementRule>> rule_list; // (user_id, правило)
+    int rule_clock = 0; // вместо updated_at
 
-    stmt::RuleRec rule_rec(const std::pair<std::string, std::string>& key) {
-        return {rule_ids[key], key.second, rule_map[key], rule_time[key]};
-    }
-    std::optional<std::pair<std::string, std::string>> rule_key(const std::string& id, const std::string& user_id) {
-        for (const auto& [key, rule_id] : rule_ids) {
-            if (rule_id == id && key.first == user_id) return key;
+    stmt::StatementRule* find_rule(const std::string& user_id, const std::string& kind, const std::string& key) {
+        for (auto& [user, r] : rule_list) {
+            if (user == user_id && r.key_kind == kind && r.key == key) return &r;
         }
-        return std::nullopt;
+        return nullptr;
     }
-    void drop_rule(std::pair<std::string, std::string> key) {
-        rule_map.erase(key);
-        rule_time.erase(key);
-        rule_ids.erase(key);
+    static bool is_merchant(const stmt::StatementRule& r) { return r.key_kind == "pattern" && r.action == "category"; }
+    static stmt::RuleRec merchant(const stmt::StatementRule& r) { return {r.id, r.key, r.target_uuid, r.updated_us}; }
+    // Для проверок: ключ → цель правила этого вида.
+    std::map<std::string, std::string> rule_targets(const std::string& user_id, const std::string& kind = "pattern") {
+        std::map<std::string, std::string> out;
+        for (const auto& [user, r] : rule_list) {
+            if (user == user_id && r.key_kind == kind) out[r.key] = r.action == "ignore" ? "ignore" : r.target_uuid;
+        }
+        return out;
     }
     std::set<std::pair<std::string, std::string>> imported_set;
     std::map<std::string, stmt::UserProfileRec> profile_map;
@@ -112,22 +112,38 @@ public:
             }
         }
     }
-    std::map<std::string, std::string> rules(const std::string& user_id) override {
-        std::map<std::string, std::string> out;
-        for (const auto& [k, v] : rule_map) {
-            if (k.first == user_id) out[k.second] = v;
+    std::vector<stmt::StatementRule> rules(const std::string& user_id) override {
+        std::vector<stmt::StatementRule> out;
+        for (const auto& [user, r] : rule_list) {
+            if (user == user_id) out.push_back(r);
         }
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.updated_us > b.updated_us; });
         return out;
     }
-    void upsert_rule(const std::string& user_id, const std::string& pattern, const std::string& category) override {
-        put_rule(user_id, pattern, category);
+    void upsert_rule(const std::string& user_id, const std::string& kind, const std::string& key,
+                     const std::string& action, const std::string& target) override {
+        auto* r = find_rule(user_id, kind, key);
+        if (r == nullptr) {
+            rule_list.push_back({user_id, {uuidgen::v4(), kind, key, action, target, 0}});
+            r = &rule_list.back().second;
+        }
+        r->action = action;
+        r->target_uuid = target;
+        r->updated_us = ++rule_clock;
+    }
+    bool delete_statement_rule(const std::string& id, const std::string& user_id) override {
+        auto it = std::find_if(rule_list.begin(), rule_list.end(),
+                               [&](const auto& x) { return x.first == user_id && x.second.id == id; });
+        if (it == rule_list.end()) return false;
+        rule_list.erase(it);
+        return true;
     }
     std::vector<stmt::RuleRec> list_rules(const std::string& user_id, const std::string& q, int limit,
                                           const std::optional<stmt::RuleCursor>& after) override {
         std::vector<stmt::RuleRec> out;
-        for (const auto& [key, _] : rule_map) {
-            if (key.first != user_id || key.second.find(q) == std::string::npos) continue;
-            auto r = rule_rec(key);
+        for (const auto& [user, rule] : rule_list) {
+            if (user != user_id || !is_merchant(rule) || rule.key.find(q) == std::string::npos) continue;
+            auto r = merchant(rule);
             if (after && std::pair(r.updated_us, r.id) >= std::pair(after->updated_us, after->id)) continue;
             out.push_back(r);
         }
@@ -139,36 +155,34 @@ public:
     }
     std::pair<stmt::RuleRec, bool> put_rule(const std::string& user_id, const std::string& pattern,
                                             const std::string& category) override {
-        std::pair<std::string, std::string> key{user_id, pattern};
-        bool created = rule_map.count(key) == 0;
-        if (created) rule_ids[key] = uuidgen::v4();
-        rule_map[key] = category;
-        rule_time[key] = ++rule_clock;
-        return {rule_rec(key), created};
+        bool created = find_rule(user_id, "pattern", pattern) == nullptr;
+        upsert_rule(user_id, "pattern", pattern, "category", category);
+        return {merchant(*find_rule(user_id, "pattern", pattern)), created};
     }
     std::optional<stmt::RuleRec> set_rule_category(const std::string& id, const std::string& user_id,
                                                    const std::string& category) override {
-        auto key = rule_key(id, user_id);
-        if (!key) return std::nullopt;
-        return put_rule(key->first, key->second, category).first;
+        for (auto& [user, r] : rule_list) {
+            if (user == user_id && r.id == id && is_merchant(r)) return put_rule(user_id, r.key, category).first;
+        }
+        return std::nullopt;
     }
     bool delete_rule(const std::string& id, const std::string& user_id) override {
-        auto key = rule_key(id, user_id);
-        if (!key) return false;
-        drop_rule(*key);
-        return true;
+        for (const auto& [user, r] : rule_list) {
+            if (user == user_id && r.id == id && is_merchant(r)) return delete_statement_rule(id, user_id);
+        }
+        return false;
     }
     int renormalize_rules() override {
         int changed = 0;
-        for (const auto& [key, category] : std::map(rule_map)) {
-            std::pair<std::string, std::string> to{key.first, stmt::rule_pattern(key.second)};
-            if (to == key) continue;
-            if (rule_map.count(to) == 0) rule_ids[to] = uuidgen::v4();
-            if (rule_map.count(to) == 0 || rule_time[to] < rule_time[key]) {
-                rule_map[to] = category;
-                rule_time[to] = rule_time[key];
+        for (const auto& [user, r] : std::vector(rule_list)) {
+            std::string to = stmt::rule_pattern(r.key);
+            if (r.key_kind != "pattern" || to == r.key) continue;
+            auto* old = find_rule(user, "pattern", to);
+            if (old == nullptr || old->updated_us < r.updated_us) {
+                upsert_rule(user, "pattern", to, r.action, r.target_uuid);
+                find_rule(user, "pattern", to)->updated_us = r.updated_us;
             }
-            drop_rule(key);
+            delete_statement_rule(r.id, user);
             ++changed;
         }
         return changed;

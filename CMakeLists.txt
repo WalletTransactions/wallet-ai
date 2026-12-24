@@ -84,6 +84,7 @@ add_library(wallet_ai_core STATIC
     src/statement/pattern.cpp
     src/statement/pg_repo.cpp
     src/statement/profiles.cpp
+    src/statement/rules.cpp
     src/statement/source.cpp
     src/statement/textutil.cpp
     src/statement/verify.cpp

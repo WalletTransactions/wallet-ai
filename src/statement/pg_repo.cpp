@@ -31,7 +31,9 @@ const char* const kRowColumns =
     "id, n, lines::text, coalesce(date::text, ''), amount, dir, currency, description, pattern, "
     "comment IS NOT NULL, coalesce(comment, ''), coalesce(category_uuid::text, ''), coalesce(category_source, ''), "
     "coalesce(suggestion, ''), classified, origin, coalesce(\"check\", ''), coalesce(match, ''), "
-    "coalesce(match_candidates::text, ''), coalesce(decision, ''), edited, committed, fingerprint, op_uuid";
+    "coalesce(match_candidates::text, ''), coalesce(decision, ''), edited, committed, fingerprint, op_uuid, "
+    "coalesce(flow, ''), coalesce(counter_wallet_uuid::text, ''), coalesce(counter_source, ''), same_currency, "
+    "coalesce(source_type, ''), coalesce(ref, ''), coalesce(rule_ignore, '')";
 
 std::optional<Epoch> opt_epoch(const std::string& s) {
     if (s.empty()) return std::nullopt;
@@ -117,16 +119,26 @@ RowRec row_of(const db::Row& r) {
     x.committed = flag(f[21]);
     x.fingerprint = f[22];
     x.op_uuid = f[23];
+    x.flow = f[24];
+    x.counter_wallet_uuid = f[25];
+    x.counter_source = f[26];
+    x.same_currency = flag(f[27]);
+    x.source_type = f[28];
+    x.ref = f[29];
+    x.rule_ignore = f[30];
     return x;
 }
 
 const char* const kInsertRow =
     "INSERT INTO statement_row (id, import_id, n, lines, date, amount, dir, currency, description, pattern, "
     "comment, category_uuid, category_source, suggestion, classified, origin, \"check\", match, "
-    "match_candidates, decision, edited, committed, fingerprint, op_uuid) VALUES ($1, $2, $3, $4::integer[], "
+    "match_candidates, decision, edited, committed, fingerprint, op_uuid, flow, counter_wallet_uuid, "
+    "counter_source, same_currency, source_type, ref, rule_ignore) VALUES ($1, $2, $3, $4::integer[], "
     "NULLIF($5, '')::date, $6, $7, $8, $9, $10, CASE WHEN $11 = 't' THEN $12 END, NULLIF($13, '')::uuid, "
     "NULLIF($14, ''), NULLIF($15, ''), $16::boolean, $17, NULLIF($18, ''), NULLIF($19, ''), "
-    "NULLIF($20, '')::jsonb, NULLIF($21, ''), $22::boolean, $23::boolean, $24, $25::uuid)";
+    "NULLIF($20, '')::jsonb, NULLIF($21, ''), $22::boolean, $23::boolean, $24, $25::uuid, "
+    "NULLIF($26, ''), NULLIF($27, '')::uuid, NULLIF($28, ''), $29::boolean, NULLIF($30, ''), NULLIF($31, ''), "
+    "NULLIF($32, ''))";
 
 const char* const kUpdateRow =
     "UPDATE statement_row SET lines = $3::integer[], date = NULLIF($4, '')::date, amount = $5, dir = $6, "
@@ -134,7 +146,9 @@ const char* const kUpdateRow =
     "category_uuid = NULLIF($12, '')::uuid, category_source = NULLIF($13, ''), suggestion = NULLIF($14, ''), "
     "classified = $15::boolean, \"check\" = NULLIF($16, ''), match = NULLIF($17, ''), "
     "match_candidates = NULLIF($18, '')::jsonb, decision = NULLIF($19, ''), edited = $20::boolean, "
-    "committed = $21::boolean, fingerprint = $22, op_uuid = $23::uuid WHERE import_id = $1 AND id = $2";
+    "committed = $21::boolean, fingerprint = $22, op_uuid = $23::uuid, flow = NULLIF($24, ''), "
+    "counter_wallet_uuid = NULLIF($25, '')::uuid, counter_source = NULLIF($26, ''), same_currency = $27::boolean, "
+    "source_type = NULLIF($28, ''), ref = NULLIF($29, ''), rule_ignore = NULLIF($30, '') WHERE import_id = $1 AND id = $2";
 
 std::string b(bool v) { return v ? "t" : "f"; }
 
@@ -145,14 +159,16 @@ std::vector<std::string> insert_params(const std::string& import_id, const RowRe
             r.description, r.pattern, b(r.comment.has_value()), r.comment.value_or(""), r.category_uuid,
             r.category_source, r.suggestion, b(r.classified), r.origin, r.check, r.match,
             candidates_param(r.match_candidates), r.decision, b(r.edited), b(r.committed), r.fingerprint,
-            r.op_uuid};
+            r.op_uuid, r.flow, r.counter_wallet_uuid, r.counter_source, b(r.same_currency), r.source_type, r.ref,
+            r.rule_ignore};
 }
 
 std::vector<std::string> update_params(const std::string& import_id, const RowRec& r) {
     return {import_id, r.id, int_array(r.lines), r.date, r.amount, r.dir, r.currency, r.description, r.pattern,
             b(r.comment.has_value()), r.comment.value_or(""), r.category_uuid, r.category_source, r.suggestion,
             b(r.classified), r.check, r.match, candidates_param(r.match_candidates), r.decision, b(r.edited),
-            b(r.committed), r.fingerprint, r.op_uuid};
+            b(r.committed), r.fingerprint, r.op_uuid, r.flow, r.counter_wallet_uuid, r.counter_source,
+            b(r.same_currency), r.source_type, r.ref, r.rule_ignore};
 }
 
 UserProfileRec profile_of(const db::Row& r) {
@@ -164,7 +180,7 @@ const char* const kProfileSelect =
     "(SELECT count(*) FROM format_example e WHERE e.profile_id = p.id) FROM format_profile p ";
 
 const char* const kRuleColumns =
-    "id, pattern, category_uuid, (extract(epoch from updated_at) * 1000000)::bigint";
+    "id, key, target_uuid, (extract(epoch from updated_at) * 1000000)::bigint";
 
 RuleRec rule_of(const db::Row& r) {
     return {r.fields[0], r.fields[1], r.fields[2], std::stoll(r.fields[3])};
@@ -319,26 +335,41 @@ public:
         tx.commit();
     }
 
-    std::map<std::string, std::string> rules(const std::string& user_id) override {
+    std::vector<StatementRule> rules(const std::string& user_id) override {
         auto c = pool_.acquire();
-        auto res = c->exec("SELECT pattern, category_uuid FROM merchant_rule WHERE user_id = $1", {user_id});
-        std::map<std::string, std::string> out;
-        for (const auto& r : res.rows) out[r.fields[0]] = r.fields[1];
+        auto res = c->exec("SELECT id, key_kind, key, action, coalesce(target_uuid::text, ''), "
+                           "(extract(epoch from updated_at) * 1000000)::bigint FROM statement_rule "
+                           "WHERE user_id = $1 ORDER BY updated_at DESC, id DESC",
+                           {user_id});
+        std::vector<StatementRule> out;
+        for (const auto& r : res.rows) {
+            const auto& f = r.fields;
+            out.push_back({f[0], f[1], f[2], f[3], f[4], std::stoll(f[5])});
+        }
         return out;
     }
 
-    void upsert_rule(const std::string& user_id, const std::string& pattern, const std::string& category) override {
+    void upsert_rule(const std::string& user_id, const std::string& key_kind, const std::string& key,
+                     const std::string& action, const std::string& target) override {
         auto c = pool_.acquire();
-        c->exec("INSERT INTO merchant_rule (user_id, pattern, category_uuid) VALUES ($1, $2, $3) "
-                "ON CONFLICT (user_id, pattern) DO UPDATE SET category_uuid = EXCLUDED.category_uuid, "
-                "updated_at = now()",
-                {user_id, pattern, category});
+        c->exec("INSERT INTO statement_rule (user_id, key_kind, key, action, target_uuid) "
+                "VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid) "
+                "ON CONFLICT (user_id, key_kind, key) DO UPDATE SET action = EXCLUDED.action, "
+                "target_uuid = EXCLUDED.target_uuid, updated_at = now()",
+                {user_id, key_kind, key, action, target});
+    }
+
+    bool delete_statement_rule(const std::string& id, const std::string& user_id) override {
+        auto c = pool_.acquire();
+        return !c->exec("DELETE FROM statement_rule WHERE id = $1 AND user_id = $2 RETURNING id", {id, user_id})
+                    .rows.empty();
     }
 
     std::vector<RuleRec> list_rules(const std::string& user_id, const std::string& q, int limit,
                                     const std::optional<RuleCursor>& after) override {
-        std::string sql = "SELECT " + std::string(kRuleColumns) + " FROM merchant_rule WHERE user_id = $1 "
-                          "AND ($2 = '' OR strpos(pattern, $2) > 0) ";
+        std::string sql = "SELECT " + std::string(kRuleColumns) + " FROM statement_rule WHERE user_id = $1 "
+                          "AND key_kind = 'pattern' AND action = 'category' "
+                          "AND ($2 = '' OR strpos(key, $2) > 0) ";
         std::vector<std::string> params{user_id, q, std::to_string(limit)};
         if (after) {
             sql += "AND (updated_at, id) < ('epoch'::timestamptz + $4::bigint * interval '1 microsecond', $5::uuid) ";
@@ -356,9 +387,10 @@ public:
                                       const std::string& category) override {
         auto c = pool_.acquire();
         // xmax = 0 — строка вставлена, а не заменена.
-        auto res = c->exec("INSERT INTO merchant_rule (user_id, pattern, category_uuid) VALUES ($1, $2, $3) "
-                           "ON CONFLICT (user_id, pattern) DO UPDATE SET category_uuid = EXCLUDED.category_uuid, "
-                           "updated_at = now() RETURNING " + std::string(kRuleColumns) + ", (xmax = 0)",
+        auto res = c->exec("INSERT INTO statement_rule (user_id, key_kind, key, action, target_uuid) "
+                           "VALUES ($1, 'pattern', $2, 'category', $3) "
+                           "ON CONFLICT (user_id, key_kind, key) DO UPDATE SET action = EXCLUDED.action, "
+                           "target_uuid = EXCLUDED.target_uuid, updated_at = now() RETURNING " + std::string(kRuleColumns) + ", (xmax = 0)",
                            {user_id, pattern, category});
         return {rule_of(res.rows.at(0)), res.rows[0].fields[4] == "t"};
     }
@@ -366,8 +398,9 @@ public:
     std::optional<RuleRec> set_rule_category(const std::string& id, const std::string& user_id,
                                              const std::string& category) override {
         auto c = pool_.acquire();
-        auto res = c->exec("UPDATE merchant_rule SET category_uuid = $3, updated_at = now() "
-                           "WHERE id = $1 AND user_id = $2 RETURNING " + std::string(kRuleColumns),
+        auto res = c->exec("UPDATE statement_rule SET target_uuid = $3, updated_at = now() "
+                           "WHERE id = $1 AND user_id = $2 AND key_kind = 'pattern' AND action = 'category' "
+                           "RETURNING " + std::string(kRuleColumns),
                            {id, user_id, category});
         if (res.rows.empty()) return std::nullopt;
         return rule_of(res.rows[0]);
@@ -375,25 +408,29 @@ public:
 
     bool delete_rule(const std::string& id, const std::string& user_id) override {
         auto c = pool_.acquire();
-        return !c->exec("DELETE FROM merchant_rule WHERE id = $1 AND user_id = $2 RETURNING id", {id, user_id})
+        return !c->exec("DELETE FROM statement_rule WHERE id = $1 AND user_id = $2 AND key_kind = 'pattern' "
+                        "AND action = 'category' RETURNING id",
+                        {id, user_id})
                     .rows.empty();
     }
 
     int renormalize_rules() override {
         auto c = pool_.acquire();
         auto tx = c->begin_transaction();
-        auto res = tx.exec("SELECT user_id, pattern FROM merchant_rule WHERE strpos(pattern, '.') > 0 FOR UPDATE");
+        auto res = tx.exec("SELECT user_id, key FROM statement_rule WHERE key_kind = 'pattern' AND strpos(key, '.') > 0 "
+                           "FOR UPDATE");
         int changed = 0;
         for (const auto& r : res.rows) {
             std::string pattern = rule_pattern(r.fields[1]);
             if (pattern == r.fields[1]) continue;
-            tx.exec("INSERT INTO merchant_rule AS m (user_id, pattern, category_uuid, updated_at) "
-                    "SELECT user_id, $3, category_uuid, updated_at FROM merchant_rule "
-                    "WHERE user_id = $1 AND pattern = $2 "
-                    "ON CONFLICT (user_id, pattern) DO UPDATE SET category_uuid = EXCLUDED.category_uuid, "
+            tx.exec("INSERT INTO statement_rule AS m (user_id, key_kind, key, action, target_uuid, updated_at) "
+                    "SELECT user_id, key_kind, $3, action, target_uuid, updated_at FROM statement_rule "
+                    "WHERE user_id = $1 AND key_kind = 'pattern' AND key = $2 "
+                    "ON CONFLICT (user_id, key_kind, key) DO UPDATE SET action = EXCLUDED.action, "
+                    "target_uuid = EXCLUDED.target_uuid, "
                     "updated_at = EXCLUDED.updated_at WHERE m.updated_at < EXCLUDED.updated_at",
                     {r.fields[0], r.fields[1], pattern});
-            tx.exec("DELETE FROM merchant_rule WHERE user_id = $1 AND pattern = $2", {r.fields[0], r.fields[1]});
+            tx.exec("DELETE FROM statement_rule WHERE user_id = $1 AND key_kind = 'pattern' AND key = $2", {r.fields[0], r.fields[1]});
             ++changed;
         }
         tx.commit();

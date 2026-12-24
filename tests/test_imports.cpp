@@ -21,11 +21,17 @@ const char* kWallet = "11111111-1111-4111-8111-111111111111";
 const char* kTaxi = "22222222-2222-4222-8222-222222222222";
 const char* kCafe = "33333333-3333-4333-8333-333333333333";
 const char* kHealth = "44444444-4444-4444-8444-444444444444";
+const char* kCard = "55555555-5555-4555-8555-555555555555"; // второй кошелёк, RUB
+const char* kUsd = "66666666-6666-4666-8666-666666666666";
+const char* kOld = "77777777-7777-4777-8777-777777777777"; // архивный, RUB
 
 json accounts() {
     return {{"accounts",
              {{{"uuid", kWallet}, {"kind", "wallet"}, {"name", "Тинькофф"}, {"iso_code", "RUB"}, {"symbol", "₽"},
                {"precision", "2"}},
+              {{"uuid", kCard}, {"kind", "wallet"}, {"name", "Карта"}, {"iso_code", "RUB"}},
+              {{"uuid", kUsd}, {"kind", "wallet"}, {"name", "Доллары"}, {"iso_code", "USD"}},
+              {{"uuid", kOld}, {"kind", "wallet"}, {"name", "Старый"}, {"iso_code", "RUB"}, {"is_archived", true}},
               {{"uuid", kTaxi}, {"kind", "category"}, {"name", "Такси"}},
               {{"uuid", kCafe}, {"kind", "category"}, {"name", "Кафе"}},
               {{"uuid", kHealth}, {"kind", "category"}, {"name", "Здоровье"}}}}};
@@ -412,7 +418,7 @@ TEST(import_delete_cancels_and_ttl) {
 
 TEST(import_domain_shares_rule_and_keeps_fingerprint) {
     World w;
-    w.repo.upsert_rule("u1", "VOLI", kCafe);
+    w.repo.upsert_rule("u1", "pattern", "VOLI", "category", kCafe);
     std::string id = w.create_ok("u1", "Выписка\n12.09.2026 VOLI41 -10,00\n13.09.2026 WWW.VOLI.ME -20,00\n");
     w.drain();
     auto rows = w.repo.rows(id);
@@ -433,25 +439,25 @@ TEST(import_domain_shares_rule_and_keeps_fingerprint) {
     auto p = w.service->patch_rows({"u1", "t"}, id,
                                    {{"rows", {{{"row_id", rows[1].id}, {"category_uuid", kTaxi}}}}});
     CHECK_EQ(p.status, 200);
-    CHECK_EQ(w.repo.rules("u1").size(), 1u);
-    CHECK_EQ(w.repo.rules("u1")["VOLI"], std::string(kTaxi));
+    CHECK_EQ(w.repo.rule_targets("u1").size(), 1u);
+    CHECK_EQ(w.repo.rule_targets("u1")["VOLI"], std::string(kTaxi));
 }
 
 TEST(rules_renormalize_keeps_freshest) {
     MemRepo repo;
-    repo.upsert_rule("u1", "VOLI", kCafe);
-    repo.upsert_rule("u1", "WWW.VOLI.ME", kTaxi); // свежее
-    repo.upsert_rule("u1", "WWW.AMAZON.COM", kTaxi);
-    repo.upsert_rule("u1", "AMAZON", kCafe); // свежее
-    repo.upsert_rule("u1", "DR.MAX", kCafe);
-    repo.upsert_rule("u2", "TEMU.COM", kCafe);
+    repo.upsert_rule("u1", "pattern", "VOLI", "category", kCafe);
+    repo.upsert_rule("u1", "pattern", "WWW.VOLI.ME", "category", kTaxi); // свежее
+    repo.upsert_rule("u1", "pattern", "WWW.AMAZON.COM", "category", kTaxi);
+    repo.upsert_rule("u1", "pattern", "AMAZON", "category", kCafe); // свежее
+    repo.upsert_rule("u1", "pattern", "DR.MAX", "category", kCafe);
+    repo.upsert_rule("u2", "pattern", "TEMU.COM", "category", kCafe);
     CHECK_EQ(repo.renormalize_rules(), 3);
-    auto rules = repo.rules("u1");
+    auto rules = repo.rule_targets("u1");
     CHECK_EQ(rules.size(), 3u);
     CHECK_EQ(rules["VOLI"], std::string(kTaxi));
     CHECK_EQ(rules["AMAZON"], std::string(kCafe));
     CHECK_EQ(rules["DR.MAX"], std::string(kCafe));
-    CHECK_EQ(repo.rules("u2")["TEMU"], std::string(kCafe));
+    CHECK_EQ(repo.rule_targets("u2")["TEMU"], std::string(kCafe));
     CHECK_EQ(repo.renormalize_rules(), 0);
 }
 
@@ -506,7 +512,7 @@ TEST(merchant_rules_api) {
     std::string id = voli.body["id"];
     CHECK_EQ(w.service->patch_rule(other, id, {{"category_uuid", kHealth}}).status, 404);
     CHECK_EQ(w.service->delete_rule(other, id).status, 404);
-    CHECK_EQ(w.repo.rules("u1")["VOLI"], std::string(kTaxi));
+    CHECK_EQ(w.repo.rule_targets("u1")["VOLI"], std::string(kTaxi));
 
     // Смена категории действует на следующий импорт, удаление — отдаёт строку модели.
     CHECK_EQ(w.service->patch_rule(u, id, {{"category_uuid", unknown}}).status, 400);
@@ -528,7 +534,7 @@ TEST(merchant_rules_api) {
 
 TEST(import_rules_batches_and_classify_failure) {
     World w;
-    w.repo.upsert_rule("u1", "SHOPAA", kCafe);
+    w.repo.upsert_rule("u1", "pattern", "SHOPAA", "category", kCafe);
     std::string text = "Выписка\n";
     // Имена без цифр в конце: «SHOP12» по D12 — номер магазина сети «SHOP».
     for (int i = 0; i < 35; ++i) {
@@ -580,7 +586,7 @@ TEST(import_reconcile_groups) {
     CHECK_EQ(v["reconciled"], true);
     CHECK_EQ(group(v, "exists"), 2);             // такси ±1 день и один из двух кофе
     CHECK_EQ(group(v, "possible_duplicate"), 1); // два кандидата 300
-    CHECK_EQ(group(v, "income_transfer"), 1);
+    CHECK_EQ(group(v, "income"), 1);
     CHECK_EQ(group(v, "ready"), 1);              // второй кофе — к записи
 
     // Кандидаты несут категорию внесённой операции; нет категории — нет поля.
@@ -651,7 +657,7 @@ TEST(import_patch_rows_and_manual_row) {
     auto p = w.service->patch_rows({"u1", "t"}, id, {{"rows", {{{"row_id", taxi_row}, {"category_uuid", kTaxi}}}}});
     CHECK_EQ(p.status, 200);
     CHECK_EQ(group(p.body, "ready"), 2);
-    CHECK_EQ(w.repo.rules("u1")["YANDEX*GO"], std::string(kTaxi));
+    CHECK_EQ(w.repo.rule_targets("u1")["YANDEX*GO"], std::string(kTaxi));
 
     // Исправление суммы снимает check и учит свой формат.
     auto fix = w.service->patch_rows({"u1", "t"}, id, {{"rows", {{{"row_id", apteka_row}, {"amount", "1290.00"}}}}});
@@ -890,4 +896,235 @@ TEST(db_quiet_empty_results_only_inside_scope) {
         CHECK(!db::should_log_query(0));
     }
     CHECK(db::should_log_query(0));
+}
+
+namespace {
+
+stmt::Profile own_transfers() {
+    return stmt::parse_profile("# version: t-1\nid: tr\nname: T\n[signature]\nвыписка\n[check]\n"
+                               "transfer_words: на договор, перевод себе\n");
+}
+
+json patch(World& w, const std::string& id, json row, int status = 200) {
+    auto r = w.service->patch_rows({"u1", "t"}, id, {{"rows", json::array({row})}});
+    CHECK_EQ(r.status, status);
+    return r.body;
+}
+
+json row_with(const json& v, const std::string& text) {
+    for (const auto& r : v["rows"]) {
+        if (r["description"].get<std::string>().find(text) != std::string::npos) return r;
+    }
+    return {{"row_id", ""}, {"group", ""}};
+}
+
+json transfer_op(const char* uuid, const char* from, const char* to, const char* amount, const char* date) {
+    return {{"operation_uuid", uuid}, {"kind", "transfer"}, {"wallet_uuid", ""}, {"from_uuid", from},
+            {"to_uuid", to}, {"amount", amount}, {"date", date}};
+}
+
+} // namespace
+
+TEST(statement_ref_of) {
+    CHECK_EQ(stmt::ref_of({"Внутренний перевод на договор 5107173931"}), std::string("3931"));
+    CHECK_EQ(stmt::ref_of({"счёт 40817810000001234567, договор 5107173931"}), std::string("4567"));
+    CHECK_EQ(stmt::ref_of({"по номеру телефона", "+79990001452"}), std::string("1452"));
+    for (const char* none : {"+120 000.00 ₽", "120000.00", "120000,5", "1.158472", "договор 3841", ""}) {
+        CHECK_EQ(stmt::ref_of({none}), std::string(""));
+    }
+}
+
+TEST(import_transfers_groups_rules_and_operations) {
+    World w({own_transfers()});
+    std::string id = w.create_ok("u1", "Выписка\n12.09.2026 Перевод на договор 5107173931 -755,00\n"
+                                        "13.09.2026 Перевод на договор 5107173931 -100,00\n"
+                                        "14.09.2026 Перевод на договор 5630778099 -200,00\n"
+                                        "15.09.2026 Перевод себе 300,00\n16.09.2026 KOFE -50,00\n"
+                                        "17.09.2026 Проценты на остаток 7,00\n");
+    w.drain();
+    auto v = w.service->get({"u1", "t"}, id, false).body;
+    CHECK_EQ(group(v, "transfer"), 4);
+    CHECK_EQ(group(v, "income"), 1);
+    CHECK_EQ(group(v, "ready"), 1);
+    CHECK(!v["groups"].contains("income_transfer"));
+    auto first = row_with(v, "3931");
+    CHECK_EQ(first["flow"], "out");
+    CHECK_EQ(first["transfer_reason"], "no_wallet");
+    auto self = row_with(v, "себе");
+    CHECK(self["flow"].is_null()); // плюса в тексте нет — выбирает пользователь
+    auto coffee = row_with(v, "KOFE");
+    CHECK(coffee["flow"].is_null());
+
+    // Ошибки: ничего не меняют.
+    CHECK_EQ(patch(w, id, {{"row_id", first["row_id"]}, {"counter_wallet_uuid", kWallet}}, 400)["error"], "same_wallet");
+    for (const char* bad : {kTaxi, "99999999-9999-4999-8999-999999999999"}) {
+        CHECK_EQ(patch(w, id, {{"row_id", first["row_id"]}, {"counter_wallet_uuid", bad}}, 400)["error"],
+                 "unknown_wallet");
+    }
+    CHECK_EQ(patch(w, id, {{"row_id", coffee["row_id"]}, {"counter_wallet_uuid", kCard}}, 400)["error"], "not_transfer");
+    CHECK_EQ(patch(w, id, {{"row_id", first["row_id"]}, {"flow", "up"}}, 400)["error"], "bad_flow");
+    CHECK_EQ(w.repo.rules("u1").size(), 0u);
+
+    // Один выбор — обеим строкам этого договора, другой договор не тронут.
+    v = patch(w, id, {{"row_id", first["row_id"]}, {"counter_wallet_uuid", kCard}});
+    CHECK_EQ(group(v, "ready"), 3);
+    CHECK_EQ(group(v, "transfer"), 2);
+    CHECK_EQ(w.repo.rule_targets("u1", "ref")["3931"], std::string(kCard));
+    CHECK_EQ(w.repo.rules("u1").size(), 1u);
+    CHECK_EQ(row_with(v, "3931")["counter_source"], "manual");
+    CHECK_EQ(v["rows"][1]["counter_source"], "rule");
+
+    // Валюта другая — не пишем; входящий перевод — операция в обратную сторону.
+    v = patch(w, id, {{"row_id", row_with(v, "8099")["row_id"]}, {"counter_wallet_uuid", kUsd}});
+    CHECK_EQ(row_with(v, "8099")["transfer_reason"], "currency_differs");
+    v = patch(w, id, {{"row_id", self["row_id"]}, {"counter_wallet_uuid", kCard}});
+    CHECK_EQ(row_with(v, "себе")["transfer_reason"], "no_flow");
+    v = patch(w, id, {{"row_id", self["row_id"]}, {"flow", "in"}});
+    CHECK_EQ(row_with(v, "себе")["group"], "ready");
+    REQUIRE(v["operations"].size() == 4u);
+    CHECK_EQ(v["operations"][0]["acc_fr_uuid"], kWallet);
+    CHECK_EQ(v["operations"][0]["acc_to_uuid"], kCard);
+    CHECK_EQ(v["operations"][0]["amount"], "755.00");
+    CHECK_EQ(v["operations"][0]["date"], "2026-09-12 12:00:00");
+    CHECK_EQ(v["operations"][2]["acc_fr_uuid"], kCard);
+    CHECK_EQ(v["operations"][2]["acc_to_uuid"], kWallet);
+
+    // Снятый выбор правило не возвращает.
+    v = patch(w, id, {{"row_id", first["row_id"]}, {"counter_wallet_uuid", nullptr}});
+    CHECK_EQ(row_with(v, "3931")["transfer_reason"], "no_wallet");
+    CHECK_EQ(v["rows"][1]["group"], "ready");
+
+    // Следующий импорт — по правилам сразу.
+    std::string next = w.create_ok("u1", "Выписка\n20.09.2026 Перевод на договор 5107173931 -11,00\n");
+    w.drain();
+    v = w.service->get({"u1", "t"}, next, false).body;
+    CHECK_EQ(v["rows"][0]["group"], "ready");
+    CHECK_EQ(v["rows"][0]["counter_wallet_uuid"], kCard);
+}
+
+TEST(import_transfer_reconcile) {
+    World w({own_transfers()});
+    w.repo.upsert_rule("u1", "ref", "3931", "transfer", kCard);
+    std::string id = w.create_ok("u1", "Выписка\n12.09.2026 Перевод на договор 5107173931 -755,00\n"
+                                        "14.09.2026 KOFE -100,00\n16.09.2026 Перевод на договор 5630778099 -40,00\n");
+    w.drain();
+    // Обратный перевод и перевод на сумму расхода не совпадают.
+    w.reports.ops = {transfer_op("op1", kCard, kWallet, "755.00", "2026-09-12 12:00:00"),
+                     transfer_op("op2", kWallet, kCard, "100.00", "2026-09-14 12:00:00"),
+                     transfer_op("op3", kWallet, kCard, "40.00", "2026-09-16 12:00:00")};
+    auto v = w.service->get({"u1", "t"}, id, true).body;
+    CHECK_EQ(group(v, "ready"), 2);
+    CHECK_EQ(group(v, "exists"), 0);
+    // Кошелёк выбран только что: следующий GET сверяет заново, не дожидаясь минуты.
+    patch(w, id, {{"row_id", row_with(v, "8099")["row_id"]}, {"counter_wallet_uuid", kCard}});
+    v = w.service->get({"u1", "t"}, id, false).body;
+    CHECK_EQ(row_with(v, "8099")["group"], "exists");
+    // Прямой, на день позже — уже записан из выписки второго счёта.
+    w.reports.ops.push_back(transfer_op("op4", kWallet, kCard, "755.00", "2026-09-13 12:00:00"));
+    v = w.service->get({"u1", "t"}, id, true).body;
+    CHECK_EQ(row_with(v, "3931")["group"], "exists");
+    CHECK_EQ(v["operations"].size(), 1u);
+    // Другой кошелёк — другая пара, прежнее совпадение не годится.
+    v = patch(w, id, {{"row_id", row_with(v, "8099")["row_id"]}, {"counter_wallet_uuid", kOld}});
+    CHECK_EQ(row_with(v, "8099")["group"], "ready");
+}
+
+TEST(import_ignore_rules) {
+    World w({own_transfers()});
+    std::string text = "Выписка\n12.09.2026 Перевод на договор 5107173931 -755,00\n"
+                       "17.09.2026 Проценты на остаток 7,00\n18.09.2026 KOFE -50,00\n19.09.2026 KOFE -60,00\n";
+    std::string id = w.create_ok("u1", text);
+    w.drain();
+    auto v = w.service->get({"u1", "t"}, id, false).body;
+    std::string interest = row_with(v, "Проценты")["row_id"];
+    std::string coffee = row_with(v, "KOFE")["row_id"];
+    v = patch(w, id, {{"row_id", interest}, {"decision", "ignore"}});
+    CHECK_EQ(row_with(v, "Проценты")["group"], "ignored");
+    v = patch(w, id, {{"row_id", coffee}, {"decision", "ignore"}});
+    CHECK_EQ(group(v, "ignored"), 3); // и второй кофе
+    CHECK_EQ(v["status"], "ready");   // перевод ещё ждёт кошелёк
+    CHECK_EQ(v["rows"][3]["source"], "rule");
+
+    // Вернуть одну строку: правило остаётся, сверка действует.
+    std::string second = v["rows"][3]["row_id"];
+    v = patch(w, id, {{"row_id", second}, {"decision", "include"}});
+    CHECK_EQ(v["rows"][3]["group"], "ready");
+    CHECK(v["rows"][3]["decision"].is_null());
+    CHECK_EQ(w.repo.rule_targets("u1")["KOFE"], std::string("ignore"));
+    w.reports.ops = json::array({{{"operation_uuid", "op1"}, {"kind", "expense"}, {"wallet_uuid", kWallet},
+                                  {"amount", "60.00"}, {"date", "2026-09-19 10:00:00"}}});
+    v = w.service->get({"u1", "t"}, id, false).body;
+    CHECK_EQ(v["rows"][3]["group"], "exists");
+
+    // Новый импорт: игнор сразу, модель о нём не спрашивают.
+    w.reports.ops = json::array();
+    int calls = w.llm.classify_calls;
+    std::string next = w.create_ok("u1", "Выписка\n20.09.2026 KOFE -70,00\n21.09.2026 Проценты на остаток 8,00\n");
+    w.drain();
+    CHECK_EQ(w.llm.classify_calls, calls);
+    CHECK_EQ(group(w.service->get({"u1", "t"}, next, false).body, "ignored"), 2);
+
+    // Категория на тот же ключ заменяет игнор.
+    v = patch(w, id, {{"row_id", second}, {"category_uuid", kCafe}});
+    CHECK_EQ(w.repo.rule_targets("u1")["KOFE"], std::string(kCafe));
+
+    // Запись закрывает импорт, хотя перевод остался без кошелька.
+    v = w.service->committed({"u1", "t"}, id, {{"row_ids", {second}}}).body;
+    CHECK_EQ(v["status"], "done");
+}
+
+TEST(import_csv_type_rules) {
+    auto prof = stmt::parse_profile("# version: c-1\nid: bankcsv\nname: CSV\n[signature]\ndate;type;desc;amount\n"
+                                    "[columns]\ndelimiter: ;\ndate: Date | DD.MM.YYYY\namount: Amount\n"
+                                    "description: Desc\ntype: Type\n[types]\nPay: expense\nATM: transfer\n");
+    // Date;Type;Desc;Amount / 12.09 ATM KOTOR 1 -100 / 13.09 ATM BAR 2 -50 / 14.09 Pay VOLI -7 / 15.09 Pay KOFE -8
+    const char* enc = "RGF0ZTtUeXBlO0Rlc2M7QW1vdW50CjEyLjA5LjIwMjY7QVRNO0tPVE9SOy0xMDAKMTMuMDkuMjAyNjtBVE07QkFSOy01MAox"
+                      "NC4wOS4yMDI2O1BheTtWT0xJOy03CjE1LjA5LjIwMjY7UGF5O0tPRkU7LTgK";
+    World w({prof});
+    auto r = w.create("u1", {{"file", {{"name", "s.csv"}, {"content_base64", enc}}}});
+    REQUIRE(r.status == 202);
+    std::string id = r.body["import_id"];
+    w.drain();
+    auto v = w.service->get({"u1", "t"}, id, false).body;
+    CHECK_EQ(row_with(v, "KOTOR")["flow"], "out");
+    v = patch(w, id, {{"row_id", row_with(v, "KOTOR")["row_id"]}, {"counter_wallet_uuid", kCard}});
+    CHECK_EQ(w.repo.rule_targets("u1", "type")["ATM"], std::string(kCard));
+    CHECK_EQ(row_with(v, "BAR")["group"], "ready"); // тот же тип, другой адрес
+    // Игнор расхода — по продавцу, а не по типу всех покупок.
+    v = patch(w, id, {{"row_id", row_with(v, "VOLI")["row_id"]}, {"decision", "ignore"}});
+    CHECK_EQ(row_with(v, "VOLI")["group"], "ignored");
+    CHECK_EQ(row_with(v, "KOFE")["group"], "ready");
+    CHECK_EQ(w.repo.rule_targets("u1", "type").count("Pay"), 0u);
+}
+
+TEST(statement_rules_api_and_targets) {
+    World w({own_transfers()});
+    const imports::User u{"u1", "t"};
+    // Правила на архивный кошелёк, на кошелёк самого импорта и чужого вида не мешают следующему ключу.
+    w.repo.upsert_rule("u1", "ref", "3931", "transfer", kOld);
+    w.repo.upsert_rule("u1", "ref", "8099", "transfer", kWallet);
+    w.repo.upsert_rule("u1", "ref", "1452", "transfer", kCard);
+    w.repo.upsert_rule("u1", "pattern", "ПОДАРОК", "category", kCafe);
+    std::string id = w.create_ok("u1", "Выписка\n12.09.2026 Перевод на договор 5107173931 -755,00\n"
+                                        "13.09.2026 Перевод на договор 5630778099 -5,00\n"
+                                        "14.09.2026 Подарок 79990001452 -6,00\n");
+    w.drain();
+    auto v = w.service->get(u, id, false).body;
+    CHECK_EQ(group(v, "transfer"), 2);
+    CHECK_EQ(row_with(v, "Подарок")["category_uuid"], kCafe);
+
+    auto rules = w.service->statement_rules(u).body["rules"];
+    REQUIRE(rules.size() == 4u);
+    CHECK_EQ(rules[0]["category_uuid"], kCafe);
+    CHECK_EQ(rules[1]["wallet_uuid"], kCard);
+    CHECK_EQ(rules[1]["key_kind"], "ref");
+    CHECK_EQ(w.service->statement_rules({"u2", "t"}).body["rules"].size(), 0u);
+    // Блок «Правила продавцов» видит только категории.
+    CHECK_EQ(w.service->merchant_rules(u, "", "", "").body["rules"].size(), 1u);
+    std::string rid = rules[1]["id"];
+    CHECK_EQ(w.service->patch_rule(u, rid, {{"category_uuid", kCafe}}).status, 404);
+    CHECK_EQ(w.service->delete_rule(u, rid).status, 404);
+    CHECK_EQ(w.service->delete_statement_rule({"u2", "t"}, rid).status, 404);
+    CHECK_EQ(w.service->delete_statement_rule(u, rid).status, 204);
+    CHECK_EQ(w.repo.rules("u1").size(), 3u);
 }

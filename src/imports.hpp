@@ -9,6 +9,7 @@
 //   POST   /api/ai/imports/{id}/committed  — отметить записанное
 //   GET/PATCH/DELETE /api/ai/statement-profiles[/{id}] — профили формата
 //   GET/POST/PATCH/DELETE /api/ai/merchant-rules[/{id}] — правила продавцов
+//   GET /api/ai/statement-rules, DELETE …/{id} — все правила строк: категории, переводы, игнор
 //
 // Service — логика ручек (тестируется без HTTP и Postgres, tests/mem_repo.hpp),
 // Runner — планировщик фоновых заданий extract_rows/classify_rows (D5).
@@ -30,6 +31,7 @@
 #include "parse_expense.hpp"
 #include "statement/profiles.hpp"
 #include "statement/repo.hpp"
+#include "statement/rules.hpp"
 
 namespace imports {
 
@@ -66,6 +68,11 @@ struct User {
 
 // Группа строки для проверки (statement-review, «Группы строк»).
 std::string group_of(const stmt::RowRec& r);
+// Почему перевод нельзя записать: no_wallet | no_flow | currency_differs; пусто — можно.
+std::string transfer_reason(const stmt::RowRec& r);
+
+// Живые категории и кошельки из справочника импорта — для stmt::apply_rules.
+stmt::RuleTargets rule_targets(const stmt::ImportRec& imp);
 
 // fingerprint и op_uuid для незаписанных строк: k — номер среди одинаковых
 // (дата, сумма, направление, legacy_pattern описания) в порядке строк импорта.
@@ -77,12 +84,16 @@ struct WalletOp {
     std::string date; // ГГГГ-ММ-ДД
     long long cents = 0;
     std::string category_name; // имя категории внесённой операции; пусто — нет
+    // Перевод между кошельками: откуда и куда; у расхода пусто.
+    std::string from;
+    std::string to;
 };
 
 // Сверка с внесёнными (D7): imported по отпечаткам, затем exists /
 // possible_duplicate по сумме и дате ±1 день, одна операция — одна строка.
+// Перевод сравнивается только с переводами той же пары кошельков и направления.
 void reconcile(std::vector<stmt::RowRec>& rows, const std::vector<WalletOp>& ops,
-               const std::set<std::string>& imported_fingerprints);
+               const std::set<std::string>& imported_fingerprints, const std::string& wallet_uuid);
 
 class Service {
 public:
@@ -108,6 +119,10 @@ public:
     Reply patch_rule(const User& u, const std::string& id, const nlohmann::json& body);
     Reply delete_rule(const User& u, const std::string& id);
 
+    // Все правила строк выписки (statement-rules).
+    Reply statement_rules(const User& u);
+    Reply delete_statement_rule(const User& u, const std::string& id);
+
     // Для планировщика: часть промпта профиля и параметры проверки импорта.
     std::string profile_prompt_for(const stmt::ImportRec& imp);
     stmt::CheckRules check_rules_for(const stmt::ImportRec& imp) const;
@@ -129,7 +144,8 @@ private:
     nlohmann::json profile_json(const stmt::ImportRec& imp);
     bool fetch_ops(const User& u, const stmt::ImportRec& imp, const std::vector<stmt::RowRec>& rows,
                    std::vector<WalletOp>& out);
-    void maybe_done(stmt::ImportRec& imp, const std::vector<stmt::RowRec>& rows);
+    // written — после записи: переводы без кошелька импорт уже не держат.
+    void maybe_done(stmt::ImportRec& imp, const std::vector<stmt::RowRec>& rows, bool written);
     void learn_format(const User& u, const stmt::ImportRec& imp, const stmt::RowRec& row);
 
     stmt::Repo& repo_;

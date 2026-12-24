@@ -517,13 +517,28 @@ paths:
                       date: {type: string, description: ГГГГ-ММ-ДД, не в будущем}
                       dir: {type: string, enum: [expense, income, transfer]}
                       comment: {type: [string, "null"], maxLength: 255}
-                      decision: {type: [string, "null"], enum: [include, skip, duplicate, null]}
+                      decision:
+                        type: [string, "null"]
+                        enum: [include, skip, duplicate, ignore, null]
+                        description: >-
+                          `ignore` запоминает правило: у расхода по `pattern`, у остальных по типу CSV или
+                          `pattern`. `include` или null у строки из `ignored` возвращает её в обычную группу
+                          (правило остаётся, `decision` пуст)
+                      counter_wallet_uuid:
+                        type: [string, "null"]
+                        description: >-
+                          Второй кошелёк перевода. Выбор запоминается правилом (номер договора, тип CSV или
+                          `pattern`) и применяется к остальным строкам; null снимает выбор
+                      flow:
+                        type: [string, "null"]
+                        enum: [in, out, null]
+                        description: "Направление перевода: out — с кошелька импорта, in — на него"
       responses:
         "200":
           description: Импорт после правок
           content: {application/json: {schema: {$ref: "#/components/schemas/ImportDetail"}}}
         "400":
-          description: "`unknown_row`, `unknown_category`, `bad_amount`, `bad_date`, `bad_dir`, `bad_decision`"
+          description: "`unknown_row`, `unknown_category`, `bad_amount`, `bad_date`, `bad_dir`, `bad_decision`, `bad_flow`, `unknown_wallet`, `same_wallet` (кошелёк импорта), `not_transfer`"
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "409":
           description: "`not_ready` или `row_committed`"
@@ -728,6 +743,35 @@ paths:
     delete:
       operationId: deleteMerchantRule
       summary: Удалить правило
+      tags: [imports]
+      responses:
+        "204": {description: Удалено}
+        "404":
+          description: Нет или чужое
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
+  /api/ai/statement-rules:
+    get:
+      operationId: listStatementRules
+      summary: Все правила строк выписки — категории, переводы, игнор
+      description: Новые правки первыми. Категории по продавцу редактируются через `/api/ai/merchant-rules`.
+      tags: [imports]
+      responses:
+        "200":
+          description: Правила пользователя
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rules: {type: array, items: {$ref: "#/components/schemas/StatementRule"}}
+
+  /api/ai/statement-rules/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: deleteStatementRule
+      summary: Удалить правило любого вида
       tags: [imports]
       responses:
         "204": {description: Удалено}
@@ -1067,7 +1111,9 @@ components:
                 check: {type: integer}
                 exists: {type: integer}
                 imported: {type: integer}
-                income_transfer: {type: integer}
+                income: {type: integer, description: Доходы — не записываются}
+                transfer: {type: integer, description: "Переводы, которые записать нельзя, — см. transfer_reason"}
+                ignored: {type: integer, description: Игнор по решению или правилу}
                 unparsed: {type: integer}
             rows: {type: array, items: {$ref: "#/components/schemas/ImportRow"}}
             unparsed:
@@ -1087,16 +1133,27 @@ components:
                   uuid: {type: string, format: uuid, description: UUID v5 от отпечатка — повторная загрузка даёт тот же}
                   row_id: {type: string, format: uuid}
                   date: {type: string, example: "2026-09-12 12:00:00"}
-                  acc_fr_uuid: {type: string, format: uuid, description: Кошелёк импорта}
-                  acc_to_uuid: {type: string, format: uuid, description: Категория}
+                  acc_fr_uuid: {type: string, format: uuid, description: "Кошелёк импорта; у входящего перевода — второй кошелёк"}
+                  acc_to_uuid: {type: string, format: uuid, description: "Категория; у перевода — второй кошелёк, у входящего — кошелёк импорта"}
                   amount: {type: string, example: "450.00"}
                   comment: {type: string, maxLength: 255}
+
+    StatementRule:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        key_kind: {type: string, enum: [pattern, ref, type]}
+        key: {type: string, description: "Продавец, последние 4 цифры номера договора или счёта, либо тип операции CSV"}
+        action: {type: string, enum: [category, transfer, ignore]}
+        category_uuid: {type: string, format: uuid, description: Только у category}
+        wallet_uuid: {type: string, format: uuid, description: Только у transfer}
+        updated_at: {type: string, format: date-time}
 
     ImportRow:
       type: object
       properties:
         row_id: {type: string, format: uuid}
-        group: {type: string, enum: [ready, needs_category, possible_duplicate, check, exists, imported, income_transfer]}
+        group: {type: string, enum: [ready, needs_category, possible_duplicate, check, exists, imported, income, transfer, ignored]}
         lines:
           type: array
           description: Строки-источники выписки
@@ -1121,6 +1178,13 @@ components:
           type: [array, "null"]
           description: "Внесённые операции, на которые похожа строка: uuid, date и category_name (категория той операции; поля нет, если категории нет)."
           items: {type: object}
-        decision: {type: [string, "null"], enum: [include, skip, duplicate, null]}
+        decision: {type: [string, "null"], enum: [include, skip, duplicate, ignore, null]}
+        flow: {type: [string, "null"], enum: [in, out, null], description: "Только у перевода; null — знака в выписке нет"}
+        counter_wallet_uuid: {type: [string, "null"], description: Второй кошелёк перевода}
+        counter_source: {type: [string, "null"], enum: [rule, manual, null]}
+        transfer_reason:
+          type: [string, "null"]
+          enum: [no_wallet, no_flow, currency_differs, null]
+          description: Почему перевод нельзя записать; null — можно или это не перевод
         edited: {type: boolean}
         committed: {type: boolean}

@@ -56,6 +56,8 @@ struct Profile {
 struct ColumnRow {
     int line = 0; // номер строки в тексте, с 1
     Candidate candidate;
+    std::string flow; // out | in — знак колонки суммы
+    std::string type; // колонка типа операции как есть
 };
 
 // Мусорные строки становятся пустыми, номера остальных не меняются.

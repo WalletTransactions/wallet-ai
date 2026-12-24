@@ -94,6 +94,7 @@ struct Verified {
     std::string dir;          // expense | income | transfer (знак исходника перекрывает модель)
     std::string currency;
     std::string description;
+    std::string flow;         // out | in по знаку суммы в исходнике; пусто — знака нет
     std::string check;        // пусто | amount_not_in_text | date_not_in_text | currency_mismatch
 };
 

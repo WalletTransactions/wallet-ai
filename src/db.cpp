@@ -57,7 +57,7 @@ void Database::verify_schema() {
     // Роль сервиса лишена DDL (см. infra/db/init-db.sh) — схема живёт в
     // миграциях wallet-ai/migrations/, этот метод только проверяет, что они
     // накачены: иначе импорт выключается сразу, а не падает на первом запросе.
-    for (const char* table : {"statement_import", "statement_chunk", "statement_row", "merchant_rule",
+    for (const char* table : {"statement_import", "statement_chunk", "statement_row", "statement_rule",
                               "statement_imported", "format_profile", "format_example"}) {
         auto res = exec("SELECT to_regclass('public." + std::string(table) + "')::text");
         if (res.rows.empty() || res.rows[0].fields.at(0).empty()) {
