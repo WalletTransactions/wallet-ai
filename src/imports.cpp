@@ -97,10 +97,12 @@ std::string group_of(const stmt::RowRec& r) {
 void assign_fingerprints(std::vector<stmt::RowRec>& rows, const std::string& wallet_uuid) {
     std::map<std::string, int> seen;
     for (auto& r : rows) {
-        std::string key = r.date + "|" + r.amount + "|" + r.dir + "|" + r.pattern;
+        // Не r.pattern: отпечаток обязан совпасть с записанными до смены нормализации.
+        std::string legacy = stmt::legacy_pattern(r.description);
+        std::string key = r.date + "|" + r.amount + "|" + r.dir + "|" + legacy;
         int k = seen[key]++;
         if (r.committed) continue; // записанная строка держит свой uuid
-        r.fingerprint = stmt::fingerprint(wallet_uuid, r.date, r.amount, r.dir, r.pattern, k);
+        r.fingerprint = stmt::fingerprint(wallet_uuid, r.date, r.amount, r.dir, legacy, k);
         r.op_uuid = stmt::op_uuid(r.fingerprint);
     }
 }
@@ -662,7 +664,8 @@ Reply Service::patch_rows(const User& u, const std::string& id, const json& body
             row.category_source = row.category_uuid.empty() ? "" : "user";
             // Правило продавца и соседние строки с тем же pattern (statement-categorization).
             if (!row.category_uuid.empty() && !row.pattern.empty()) {
-                repo_.upsert_rule(u.user_id, row.pattern, row.category_uuid);
+                // Строка импорта, созданного до обновления, держит прежний pattern.
+                repo_.upsert_rule(u.user_id, stmt::rule_pattern(row.pattern), row.category_uuid);
                 for (auto& other : rows) {
                     if (&other == &row || other.committed || other.pattern != row.pattern ||
                         other.category_source == "user") {

@@ -67,7 +67,7 @@ struct User {
 std::string group_of(const stmt::RowRec& r);
 
 // fingerprint и op_uuid для незаписанных строк: k — номер среди одинаковых
-// (дата, сумма, направление, pattern) в порядке строк импорта.
+// (дата, сумма, направление, legacy_pattern описания) в порядке строк импорта.
 void assign_fingerprints(std::vector<stmt::RowRec>& rows, const std::string& wallet_uuid);
 
 // Операция кошелька из GET /api/reports/operations для сверки.
