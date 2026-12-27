@@ -37,6 +37,10 @@ nlohmann::json status_json(const llm::Config& cfg, llm::ProbeResult status, bool
 // Снимок задания для GET — чистая функция.
 nlohmann::json job_json(const jobs::Job& job);
 
+// DELETE /api/ai/account: стирает всё, что сервис хранит о пользователе.
+// Повтор безопасен: 204 и когда стирать нечего; 503 — база не отвечает.
+providers::Reply delete_account_data(AppState& state, const std::string& user_id);
+
 void register_routes(httplib::Server& svr, AppState& state);
 
 // GET /api/ai/jobs/{id}/events для проверенного пользователя (спека

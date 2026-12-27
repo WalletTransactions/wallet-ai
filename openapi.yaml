@@ -161,6 +161,27 @@ paths:
                   error: {type: string, enum: [unavailable, provider_unavailable]}
                   provider: {type: string, enum: [lmstudio, claude], description: При provider_unavailable}
 
+  /api/ai/account:
+    delete:
+      operationId: deleteAiAccountData
+      summary: Стереть все данные пользователя в wallet-ai
+      description: |
+        Шаг удаления аккаунта: импорты с текстом выписок, правила строк,
+        отпечатки записанных операций, форматы с примерами, настройки ИИ и
+        согласия, задания и история чата. Повтор безопасен.
+      tags: [ai]
+      responses:
+        "204": {description: Стёрто или стирать было нечего}
+        "401":
+          description: Нет токена или он не для wallet-ai
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "403":
+          description: Нет scope `ai:use`
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "503":
+          description: База не отвечает, данные могли остаться — повторите
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
   /api/ai/settings:
     get:
       operationId: getAiSettings

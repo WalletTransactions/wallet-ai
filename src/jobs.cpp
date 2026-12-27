@@ -310,6 +310,28 @@ void Store::sweep() {
     }
 }
 
+void Store::forget_user(const std::string& user_id) {
+    std::vector<std::string> active;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (auto it = jobs_.begin(); it != jobs_.end();) {
+            const Job& job = it->second;
+            if (job.user_id != user_id) {
+                ++it;
+            } else if (is_final(job.status) && !job.cancel_requested) {
+                if (!job.idempotency_key.empty()) by_key_.erase({job.user_id, job.idempotency_key});
+                events_.erase(job.id);
+                it = jobs_.erase(it);
+            } else {
+                if (!is_final(job.status)) active.push_back(job.id);
+                ++it;
+            }
+        }
+        change_cv_.notify_all();
+    }
+    for (const auto& id : active) cancel(id, user_id);
+}
+
 void Store::stop() {
     std::lock_guard<std::mutex> lock(mu_);
     stopped_ = true;

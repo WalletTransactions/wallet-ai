@@ -262,3 +262,82 @@ TEST(chat_create_exchange_failures_and_new_conversation) {
     CHECK_EQ(taken->kind, std::string("chat"));
     CHECK_EQ(taken->input["conversation_id"].get<std::string>().size(), 36u); // новый UUID
 }
+
+// --- Удаление данных аккаунта (wallet-ai#40) ---
+
+namespace {
+class NoReports : public reports::ReportsApi {
+public:
+    reports::Response get(const std::string&, const std::string&) override { return {}; }
+};
+} // namespace
+
+TEST(delete_account_data_wipes_only_this_user) {
+    ChatState s;
+    MemRepo repo;
+    NoReports no_reports;
+    s.state.import_service = std::make_unique<imports::Service>(repo, no_reports, std::vector<stmt::Profile>{},
+                                                                imports::Config{}, [] { return stmt::Epoch{1}; });
+    std::vector<std::string> cancelled;
+    s.state.import_service->on_delete = [&](const std::string& id) { cancelled.push_back(id); };
+    s.state.conversations = std::make_unique<chat::Conversations>(5, std::chrono::seconds(600));
+    const auto now = chat::Conversations::Clock::now();
+    for (const char* u : {kU1, kU2}) {
+        stmt::ImportRec imp;
+        imp.id = std::string("import-") + u;
+        imp.user_id = u;
+        imp.status = "extracting";
+        imp.source_text = "текст выписки";
+        repo.create_import(imp, {});
+        repo.upsert_rule(u, "pattern", "COFFEE", "category", "c1");
+        repo.add_imported(u, {"fp"});
+        auto p = repo.create_profile(u, "fmt", "Банк");
+        repo.add_example(p.id, {"строка", json::object()}, 5);
+        s.repo->set_provider(u, "claude");
+        s.repo->set_consent(u, "claude", 1);
+        s.state.conversations->append(u, "conv", "вопрос", "ответ", now);
+    }
+    auto done = s.state.jobs->create(kU1, "chat", jobs::Priority::Interactive, json::object(), "k1").job.id;
+    s.state.jobs->take();
+    s.state.jobs->complete(done, jobs::Status::Done, {{"answer", "42"}}, "");
+    auto queued = s.state.jobs->create(kU1, "chat", jobs::Priority::Interactive, json::object(), "").job.id;
+    auto other = s.state.jobs->create(kU2, "chat", jobs::Priority::Interactive, json::object(), "").job.id;
+
+    CHECK_EQ(aiapi::delete_account_data(s.state, kU1).status, 204);
+    CHECK_EQ(cancelled.size(), std::size_t{1});
+    CHECK(repo.list_imports(kU1).empty());
+    CHECK(repo.rules(kU1).empty());
+    CHECK(repo.imported(kU1, {"fp"}).empty());
+    CHECK(repo.user_profiles(kU1).empty());
+    CHECK_EQ(repo.example_map.size(), std::size_t{1});
+    CHECK(s.repo->get(kU1).provider.empty());
+    CHECK(s.repo->get(kU1).consents.empty());
+    CHECK(s.state.conversations->get(kU1, "conv", now).empty());
+    CHECK(!s.state.jobs->get(done, kU1));
+    CHECK(s.state.jobs->get(queued, kU1)->status == jobs::Status::Cancelled);
+
+    CHECK_EQ(repo.list_imports(kU2).size(), std::size_t{1});
+    CHECK_EQ(repo.rules(kU2).size(), std::size_t{1});
+    CHECK_EQ(repo.user_profiles(kU2).size(), std::size_t{1});
+    CHECK_EQ(s.repo->get(kU2).consents.size(), std::size_t{1});
+    CHECK_EQ(s.state.conversations->size(), std::size_t{1});
+    CHECK(s.state.jobs->get(other, kU2)->status == jobs::Status::Queued);
+
+    CHECK_EQ(aiapi::delete_account_data(s.state, kU1).status, 204); // повтор
+}
+
+TEST(delete_account_data_503_when_db_down) {
+    ChatState s;
+    s.repo->up = false; // база пропала посреди запроса
+    CHECK_EQ(aiapi::delete_account_data(s.state, kU1).status, 503);
+    s.state.imports_enabled = true;
+    s.state.db_up.store(false);
+    CHECK_EQ(aiapi::delete_account_data(s.state, kU1).status, 503);
+}
+
+TEST(delete_account_data_without_db_is_204) {
+    ChatState s;
+    s.state.settings_repo.reset();
+    s.state.db_up.store(false);
+    CHECK_EQ(aiapi::delete_account_data(s.state, kU1).status, 204);
+}

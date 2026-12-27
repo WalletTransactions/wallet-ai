@@ -603,6 +603,15 @@ Reply Service::remove(const User& u, const std::string& id) {
     return {204, nullptr};
 }
 
+void Service::forget_user(const std::string& user_id) {
+    if (on_delete) {
+        for (const auto& imp : repo_.active_imports()) {
+            if (imp.user_id == user_id) on_delete(imp.id);
+        }
+    }
+    repo_.delete_user(user_id);
+}
+
 Reply Service::retry(const User& u, const std::string& id) {
     auto imp = repo_.get_import(id, u.user_id);
     if (!imp) return error(404, "импорта нет или он истёк");
