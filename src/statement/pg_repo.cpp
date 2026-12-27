@@ -279,6 +279,15 @@ public:
         return static_cast<int>(res.rows.size());
     }
 
+    void delete_user(const std::string& user_id) override {
+        // Один запрос — одна транзакция; фрагменты, строки и примеры уходят каскадом.
+        pool_.acquire()->exec("WITH r AS (DELETE FROM statement_rule WHERE user_id = $1), "
+                              "f AS (DELETE FROM statement_imported WHERE user_id = $1), "
+                              "p AS (DELETE FROM format_profile WHERE user_id = $1) "
+                              "DELETE FROM statement_import WHERE user_id = $1",
+                              {user_id});
+    }
+
     std::vector<ChunkRec> chunks(const std::string& import_id) override {
         auto c = pool_.acquire();
         auto res = c->exec("SELECT n, first_line, last_line, date_context, status, attempts FROM statement_chunk "

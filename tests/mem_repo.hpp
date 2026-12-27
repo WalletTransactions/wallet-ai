@@ -84,6 +84,21 @@ public:
         for (const auto& id : dead) delete_import(id);
         return static_cast<int>(dead.size());
     }
+    void delete_user(const std::string& user_id) override {
+        for (const auto& imp : list_imports(user_id)) delete_import(imp.id);
+        for (auto it = rule_list.begin(); it != rule_list.end();) it = it->first == user_id ? rule_list.erase(it) : it + 1;
+        for (auto it = imported_set.begin(); it != imported_set.end();) {
+            it = it->first == user_id ? imported_set.erase(it) : std::next(it);
+        }
+        for (auto it = profile_map.begin(); it != profile_map.end();) {
+            if (it->second.user_id != user_id) {
+                ++it;
+                continue;
+            }
+            example_map.erase(it->first);
+            it = profile_map.erase(it);
+        }
+    }
     std::vector<stmt::ChunkRec> chunks(const std::string& import_id) override { return chunk_map[import_id]; }
     void save_chunk(const std::string& import_id, const stmt::ChunkRec& c) override {
         for (auto& x : chunk_map[import_id]) {
@@ -281,6 +296,13 @@ public:
     void revoke_consent(const std::string& user_id, const std::string& provider) override {
         check();
         consent.erase({user_id, provider});
+    }
+    void delete_user(const std::string& user_id) override {
+        check();
+        provider_by_user.erase(user_id);
+        for (auto it = consent.begin(); it != consent.end();) {
+            it = it->first.first == user_id ? consent.erase(it) : std::next(it);
+        }
     }
 
 private:

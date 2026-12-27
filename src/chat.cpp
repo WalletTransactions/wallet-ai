@@ -180,6 +180,13 @@ void Conversations::sweep(Clock::time_point now) {
     }
 }
 
+void Conversations::forget_user(const std::string& user_id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        it = it->first.first == user_id ? entries_.erase(it) : std::next(it);
+    }
+}
+
 std::size_t Conversations::size() const {
     std::lock_guard<std::mutex> lock(mu_);
     return entries_.size();

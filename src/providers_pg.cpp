@@ -41,6 +41,12 @@ public:
                               {user_id, provider});
     }
 
+    void delete_user(const std::string& user_id) override {
+        pool_.acquire()->exec("WITH c AS (DELETE FROM ai_provider_consent WHERE user_id = $1) "
+                              "DELETE FROM ai_user_settings WHERE user_id = $1",
+                              {user_id});
+    }
+
 private:
     db::Pool& pool_;
 };

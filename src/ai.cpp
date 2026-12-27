@@ -400,7 +400,34 @@ parse_expense::Outcome run_job(AppState& state, const jobs::Job& job) {
     return out;
 }
 
+providers::Reply delete_account_data(AppState& state, const std::string& user_id) {
+    // База настроена, но не отвечает: данные в ней остались бы, поэтому не 204.
+    if (state.imports_enabled && !state.db_up.load()) return {503, {{"error", "unavailable"}}};
+    try {
+        if (state.import_service) state.import_service->forget_user(user_id);
+        if (state.settings_repo) state.settings_repo->delete_user(user_id);
+    } catch (const std::exception& e) {
+        applog::error("account data delete failed", {{"event", "account_data_delete_failed"}, {"error", e.what()}});
+        return {503, {{"error", "unavailable"}}};
+    }
+    if (state.jobs) state.jobs->forget_user(user_id);
+    if (state.conversations) state.conversations->forget_user(user_id);
+    applog::info("account data deleted", {{"event", "account_data_deleted"}});
+    return {204, nullptr};
+}
+
 void register_routes(httplib::Server& svr, AppState& state) {
+    svr.Delete("/api/ai/account", [&state](const httplib::Request& req, httplib::Response& res) {
+        applog::set_route("DELETE /api/ai/account");
+        auto user = session::current_user(req, *state.jwks);
+        if (!user) return reply_unauthenticated(res);
+        providers::Reply r = delete_account_data(state, user->user_id);
+        if (r.status == 204) {
+            res.status = 204;
+            return;
+        }
+        reply(res, r.status, r.body);
+    });
     svr.Get("/api/ai/status",
             [&state](const httplib::Request& req, httplib::Response& res) { handle_status(state, req, res); });
     svr.Post("/api/ai/jobs",

@@ -77,6 +77,7 @@ public:
                 const std::string& answer, Clock::time_point now);
     // Удаляет истёкшие диалоги (фоновый поток main.cpp).
     void sweep(Clock::time_point now);
+    void forget_user(const std::string& user_id);
     std::size_t size() const;
 
 private:

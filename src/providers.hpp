@@ -115,6 +115,7 @@ public:
     virtual void set_provider(const std::string& user_id, const std::string& provider) = 0;
     virtual void set_consent(const std::string& user_id, const std::string& provider, Epoch at) = 0;
     virtual void revoke_consent(const std::string& user_id, const std::string& provider) = 0;
+    virtual void delete_user(const std::string& user_id) = 0; // выбор и все согласия
 };
 
 std::unique_ptr<SettingsRepo> make_pg_settings_repo(db::Pool& pool);

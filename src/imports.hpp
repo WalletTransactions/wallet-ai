@@ -104,6 +104,8 @@ public:
     Reply list(const User& u);
     Reply get(const User& u, const std::string& id, bool force_reconcile);
     Reply remove(const User& u, const std::string& id);
+    // Удаление аккаунта: импорты (идущие — с отменой заданий), правила, форматы.
+    void forget_user(const std::string& user_id);
     Reply retry(const User& u, const std::string& id);
     Reply patch_rows(const User& u, const std::string& id, const nlohmann::json& body);
     Reply add_row(const User& u, const std::string& id, const nlohmann::json& body);

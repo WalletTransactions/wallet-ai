@@ -146,6 +146,8 @@ public:
     virtual bool delete_import(const std::string& id) = 0;
     // Удалить импорты с expires_at <= now; число удалённых.
     virtual int expire(Epoch now) = 0;
+    // Всё, что хранится о пользователе: импорты, правила, отпечатки, форматы.
+    virtual void delete_user(const std::string& user_id) = 0;
 
     virtual std::vector<ChunkRec> chunks(const std::string& import_id) = 0;
     virtual void save_chunk(const std::string& import_id, const ChunkRec& c) = 0;
