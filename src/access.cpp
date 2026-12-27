@@ -26,6 +26,11 @@ void reject(httplib::Response& res, int status, const std::string& error, const 
 
 } // namespace
 
+bool is_service_path(const std::string& path) {
+    return path == "/healthz" || path == "/version" || path == "/metrics" || path == "/openapi.yaml" ||
+           path == "/docs" || starts_with(path, "/vendor/swagger-ui/");
+}
+
 std::string required_scope(const std::string& /*method*/, const std::string& path) {
     if (starts_with(path, "/api/ai/")) return kScopeAi;
     return {};
@@ -33,7 +38,14 @@ std::string required_scope(const std::string& /*method*/, const std::string& pat
 
 httplib::Server::HandlerResponse gate(const httplib::Request& req, httplib::Response& res, jwks::Cache& jwks_cache) {
     std::string scope = required_scope(req.method, req.path);
-    if (scope.empty()) return httplib::Server::HandlerResponse::Unhandled;
+    if (scope.empty()) {
+        if (is_service_path(req.path)) return httplib::Server::HandlerResponse::Unhandled;
+        // Пути нет ни в таблице scope, ни среди служебных — закрыт (wallet-api#80):
+        // забытый в таблице маршрут не должен открываться любым подписанным токеном.
+        res.status = 404;
+        res.set_content(R"({"error":"not_found"})", "application/json");
+        return httplib::Server::HandlerResponse::Handled;
+    }
 
     auto payload = session::verified_payload(req, jwks_cache);
     if (!payload) return httplib::Server::HandlerResponse::Unhandled; // 401 ответит хендлер
